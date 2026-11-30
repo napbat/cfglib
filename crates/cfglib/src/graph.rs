@@ -30,7 +30,6 @@ pub mod relax;
 pub mod scc;
 pub mod scope;
 pub mod search;
-pub mod stack;
 pub mod store;
 pub mod structure;
 pub mod text;

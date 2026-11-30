@@ -24,9 +24,8 @@ use cfglib::{
     Flow, FlowControl, FlowEffect, Graph, Handler, HandlerBody, HandlerKind, HandlerMetadata,
     HornClauses, IfdsConfig, IfdsProblem, InstrInfo, KeyedGraph, NodeId, NodeOrder, NodeProblem,
     PostDominatorTree, Region, RegionIndex, SccDecomposition, SccNumbering, Solve, SortedMap,
-    StackGraphError, Supergraph, TextError, breadth_first, parse_cfg_listing, parse_text,
-    remove_unreachable_mapped, shortest_path, simplify_mapped, solve_ifds, solve_node_problem,
-    topological_sort, verify,
+    Supergraph, TextError, breadth_first, parse_cfg_listing, parse_text, remove_unreachable_mapped,
+    shortest_path, simplify_mapped, solve_ifds, solve_node_problem, topological_sort, verify,
 };
 
 /// An instruction a consumer owns: its text, and the variables it reads and
@@ -432,7 +431,6 @@ fn facade_errors_implement_the_core_error_trait() {
 
     let build_error = CfgBuilder::build(vec![Step::EndIf]).expect_err("an unbalanced stream");
     let _ = assert_core_error(build_error);
-    let _ = assert_core_error(StackGraphError::EdgeFromJumpToScope);
     let split = Cfg::<Statement>::new()
         .split_block_at_points(BlockId::from_index(0), [(5, EdgeKind::Fallthrough)]);
     let _ = assert_core_error(split.expect_err("a point past the block"));

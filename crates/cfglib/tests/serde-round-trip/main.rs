@@ -1,5 +1,5 @@
 //! Consumer-side tests of the `serde` representation: a tool that persists a
-//! CFG, a store, a scope or stack graph, or an exception model, and loads it
+//! CFG, a store, a scope graph, or an exception model, and loads it
 //! back in another process.
 //!
 //! A decoded value is checked against the original through the public
@@ -23,4 +23,4 @@ mod graph_documents;
 mod hostile_documents;
 mod json;
 mod region_documents;
-mod scope_stack_documents;
+mod scope_documents;

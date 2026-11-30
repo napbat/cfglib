@@ -139,8 +139,7 @@ pub trait ScopeEnvironmentQuery<S, L, R, D, Q> {
 /// - **Bounds.** `max_path_length` applies exactly: environments are cached
 ///   by the path length that is left. `max_path_count` bounds the
 ///   environments one query computes, and a cache hit computes none; an
-///   environment that the bound cuts short is not cached. The cache reads
-///   neither `order` nor `max_complete_path_count`. In the statistics,
+///   environment that the bound cuts short is not cached. In the statistics,
 ///   `expanded_path_count` counts the environments a query computed, and
 ///   `complete_path_count` its candidates after shadowing.
 #[derive(Debug, Clone)]

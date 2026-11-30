@@ -2,7 +2,7 @@
 
 Generic, `no_std` graph and dataflow framework for code intelligence, program analysis, decompilation, and compiler infrastructure.
 
-`cfglib` has purpose-built storage for arbitrary directed relations, language-parametric scope graphs, file-incremental stack graphs, and `Cfg<I, E = ()>` graphs. A `Cfg` has basic blocks, typed control-flow edges, caller-owned edge metadata, and exception regions.
+`cfglib` has purpose-built storage for arbitrary directed relations, language-parametric scope graphs, and `Cfg<I, E = ()>` graphs. A `Cfg` has basic blocks, typed control-flow edges, caller-owned edge metadata, and exception regions.
 
 `cfglib::ir` holds IR traits. `ir::rtl` is the register-transfer contract. `ir::mlil` is the read-only view contract of a flat function in static single assignment form with block parameters. `ir::hlil` is the structured contract: a read-only view of statement and expression trees and a builder trait that the consumer implements. The consumer owns every IR storage, builder implementation, editing pass, and IR algorithm (lifting, lowering, verification, value analyses, walks over the structured shapes, and the facts over an RTL function). The RTL and MLIL views are rooted graph views, so the graph algorithms of cfglib run on them and return facts about the graph.
 
@@ -102,7 +102,7 @@ let dominators = DominatorTree::compute(&Rooted::new(&graph, source));
 
 `Fanout<K, V>`, `DenseFanout<V, K>`, and `SortedMap<K, V>` are that compressed base without the edges. They are built-once tables — from pairs or from grouped values, read-only afterwards — holding every key's run of values end to end in one array, keyed by a sparse ordered key, by a dense `0..bound` index (any `DenseId`, so a tagged `Id<T>` keys one directly), or, in the single-value case, by a sparse key to one value. A reverse index from a symbol to its reference sites, a scope to the rows declared in it, or a file to its flow sites is the same shape as adjacency and should cost the same: three allocations for the whole table rather than one per key, `get` returning a slice, and `iter()` walking keys ascending.
 
-Identities are tagged — `Id<NodeTag>`, `Id<EdgeTag>`, `BlockId = Id<BlockTag>`, `ScopeId`, `StackNodeId` — so a block identity and a symbol identity stay distinct types without a newtype and a pair of conversion shims for each. One trait, `DenseId`, covers them all, and a view reports two numbers rather than one: `node_bound()` is the exclusive upper bound that sizes a side table, and `node_ids()` yields the live nodes. A removed node is not a node of the view, so an analysis runs over a mutated store without compacting it first and without seeing a phantom singleton.
+Identities are tagged — `Id<NodeTag>`, `Id<EdgeTag>`, `BlockId = Id<BlockTag>`, `ScopeId` — so a block identity and a scope identity stay distinct types without a newtype and a pair of conversion shims for each. One trait, `DenseId`, covers them all, and a view reports two numbers rather than one: `node_bound()` is the exclusive upper bound that sizes a side table, and `node_ids()` yields the live nodes. A removed node is not a node of the view, so an analysis runs over a mutated store without compacting it first and without seeing a phantom singleton.
 
 ### Scope graphs
 
@@ -124,7 +124,8 @@ Paths are cycle-free, deterministic, and optionally bounded by a
 `PathSearchConfig`; the `PathSearchStats` of a result report which bound
 refused work. Scope storage supports `serde` when the feature is enabled. The
 store of scopes and edges is `ScopeGraph::graph`, and the scope graph is a
-`GraphView` and an `EdgeView`.
+`GraphView` and an `EdgeView`. An identity that is not part of the graph
+panics, and a broken structural rule or a branch of a linear walk is an error.
 
 `ScopeResolutionIndex::compute` takes a `ScopeIndexConfig`: the
 `PathSearchConfig` of each resolution, and `track_reads`, which also records
@@ -167,33 +168,6 @@ as accessibility, stay `ScopeGraphQuery`s or run afterwards on the stored
 candidate paths. The cache trades memory for time: it holds every key of every
 environment it computed. An index from the cache records no reads, so its
 first `update` resolves every reference.
-
-### Stack graphs
-
-`graph::stack::StackGraph<F, S, N, E>` implements the standard root,
-exported/internal scope, symbol push/pop, scoped-symbol push/pop, drop-scopes,
-and jump-to-scope nodes. The two singletons come with the graph, and every
-other node is added through `StackGraph::add_node` with its `StackNodeKind`.
-Symbols, file records, node metadata, and edge metadata are consumer types.
-Concrete paths maintain symbol and scope stacks transactionally, scoped symbols
-can pause one lookup while another resolves, and edge precedence removes
-shadowed complete paths while retaining genuine ambiguity. Both graphs share
-one misuse policy: an identity that is not part of the graph panics, and a
-broken structural rule, a branch of a linear walk, or a stale summary is an
-error.
-
-Every ordinary node belongs to one file partition. Direct cross-file edges are
-rejected; independently constructed files compose through the root or exported
-scope stitching endpoints. `StackPartialPathSet` extracts reusable structural
-routes per file, `StackPartialPathDatabase` replaces one file at a time while
-leaving other identities stable, and `StackGraph::clear_file` retires one
-changed partition with node/edge tombstones before it is rebuilt. Then
-`StackResolution::try_compute_stitched` replays compatible summaries with the
-same semantics as direct search, and reports a database that no longer
-matches the graph. Every search takes the same `PathSearchConfig`. Graphs and
-partial-path databases are serializable with `serde`, so unchanged file
-summaries can be persisted and reused. Direct, linear, and stitched
-`StackResolutionIndex`es expose reverse definition-to-reference bindings.
 
 ### Control-flow graph (`Cfg<I>`)
 
