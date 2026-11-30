@@ -1,18 +1,13 @@
-use cfglib::{
-    BlockId, Cfg, EdgeId, EdgeKind, contract_edge, make_reducible, merge_blocks,
-    remove_empty_blocks,
-};
+use cfglib::{BlockId, Cfg, EdgeId, EdgeKind, contract_edge, merge_blocks, remove_empty_blocks};
 
 use super::NODE_COUNT;
 use crate::fixtures::{
-    empty_chain_cfg, fixture_u32, high_fan_in_cfg, irreducible_cfg, linear_cfg,
-    weighted_high_fan_out_cfg, weighted_irreducible_cfg,
+    empty_chain_cfg, fixture_u32, high_fan_in_cfg, linear_cfg, weighted_high_fan_out_cfg,
 };
 use crate::harness::{BenchmarkSuite, benchmark_case};
 use crate::structural_oracles::{
-    FanOut, assert_cfg_shape, assert_empty_chain, assert_high_fan_in, assert_irreducible_fixture,
-    assert_linear_cfg, assert_split_weighted_fan_out, assert_weighted_fan_out,
-    assert_weighted_irreducible,
+    FanOut, assert_cfg_shape, assert_empty_chain, assert_high_fan_in, assert_linear_cfg,
+    assert_split_weighted_fan_out, assert_weighted_fan_out,
 };
 
 fn register_chains(suite: &mut BenchmarkSuite<'_>) {
@@ -182,72 +177,8 @@ fn register_fan_out(suite: &mut BenchmarkSuite<'_>) {
     );
 }
 
-fn register_irreducible(suite: &mut BenchmarkSuite<'_>) {
-    let irreducible_small = irreducible_cfg(2, 512);
-    let irreducible_large = irreducible_cfg(512, 512);
-    let weighted_irreducible = weighted_irreducible_cfg();
-    benchmark_case!(
-        suite,
-        "cfg_clone_irreducible_small",
-        || irreducible_small.clone(),
-        |result: &Cfg<u32>| assert_irreducible_fixture(result, 2, 512, 0)
-    );
-    benchmark_case!(
-        suite,
-        "cfg_clone_make_reducible_small",
-        || {
-            let mut cloned = irreducible_small.clone();
-            let splits = make_reducible(&mut cloned).len();
-            (cloned, splits)
-        },
-        |(result, splits): &(Cfg<u32>, usize)| {
-            assert_eq!(*splits, 1);
-            assert_irreducible_fixture(result, 2, 512, 1);
-        }
-    );
-    benchmark_case!(
-        suite,
-        "cfg_clone_irreducible_large",
-        || irreducible_large.clone(),
-        |result: &Cfg<u32>| assert_irreducible_fixture(result, 512, 512, 0)
-    );
-    benchmark_case!(
-        suite,
-        "cfg_clone_make_reducible_large",
-        || {
-            let mut cloned = irreducible_large.clone();
-            let splits = make_reducible(&mut cloned).len();
-            (cloned, splits)
-        },
-        |(result, splits): &(Cfg<u32>, usize)| {
-            assert_eq!(*splits, 1);
-            assert_irreducible_fixture(result, 512, 512, 1);
-        }
-    );
-    benchmark_case!(
-        suite,
-        "cfg_clone_weighted_irreducible",
-        || weighted_irreducible.clone(),
-        |result: &Cfg<u32>| assert_weighted_irreducible(result, false)
-    );
-    benchmark_case!(
-        suite,
-        "cfg_clone_make_reducible_weighted",
-        || {
-            let mut cloned = weighted_irreducible.clone();
-            let splits = make_reducible(&mut cloned).len();
-            (cloned, splits)
-        },
-        |(result, splits): &(Cfg<u32>, usize)| {
-            assert_eq!(*splits, 1);
-            assert_weighted_irreducible(result, true);
-        }
-    );
-}
-
 pub(super) fn register(suite: &mut BenchmarkSuite<'_>) {
     register_chains(suite);
     register_fan_in(suite);
     register_fan_out(suite);
-    register_irreducible(suite);
 }

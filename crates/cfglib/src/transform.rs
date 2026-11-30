@@ -15,7 +15,6 @@
 //! - [`linearize`] — re-serialize a CFG back to a flat instruction stream.
 //! - [`loops`] — loop preheaders and canonical loops.
 //! - [`pass`] — named, ordered, fallible pass composition and reports.
-//! - [`reducible`] — irreducible-to-reducible transformations: node splitting and dispatch.
 
 pub mod block_order;
 pub mod cleanup;
@@ -25,4 +24,3 @@ pub mod layout;
 pub mod linearize;
 pub mod loops;
 pub mod pass;
-pub mod reducible;

@@ -375,7 +375,4 @@ pub use transform::loops::{CanonicalLoop, canonicalize_loops, insert_preheader};
 pub use transform::pass::{
     Pass, PassError, PassExecution, PassFn, PassId, PassPipeline, PassReport, pass_fn,
 };
-pub use transform::reducible::{
-    DispatchBuilder, DispatchReport, make_reducible, make_reducible_by_dispatch,
-};
 pub use union_find::DisjointSet;

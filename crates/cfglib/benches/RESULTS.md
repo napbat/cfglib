@@ -33,11 +33,6 @@ as approximate. Mutation timings include the fixture clone named by each case.
 | `cfg_clone_redirect_high_fan_in` | 6,900,500 | 82,150 | 84.00x |
 | `cfg_clone_split_weighted_high_fan_out` | 407,700 | 7,536 | 54.10x |
 | `cfg_clone_merge_weighted_high_fan_out` | 218,995,500 | 12,593 | 17,390.26x |
-| `cfg_clone_make_reducible_large` | 44,566,300 | 12,070,300 | 3.69x |
-
-The starting weighted reducibility transformation failed its semantic oracle
-because copied outgoing edges lost their weights; the optimized version retains
-edge kind, weight, identity rules, and adjacency order.
 
 ## Verification run
 

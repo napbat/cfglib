@@ -64,8 +64,6 @@ pub(super) const PUBLIC_API_FUNCTIONS: &[&str] = &[
     "is_reducible",
     "linear_arrangement",
     "linearize",
-    "make_reducible",
-    "make_reducible_by_dispatch",
     "meet_options",
     "merge_blocks",
     "merge_blocks_mapped",
@@ -147,7 +145,6 @@ pub(super) fn register(suite: &mut BenchmarkSuite<'_>) {
         "cfg_clone_contract_weighted_high_fan_out",
         [contract_edge]
     );
-    benchmark_coverage!(suite, "cfg_clone_make_reducible_large", [make_reducible]);
 
     analysis::register(suite);
     block_order::register(suite);

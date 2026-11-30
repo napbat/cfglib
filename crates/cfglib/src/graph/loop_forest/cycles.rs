@@ -214,20 +214,20 @@ impl<N: DenseId> Walk<N> {
     /// core: the preorder positions double as the visited marks and the
     /// frames as the path, where the core kept a mark table, a path stack and
     /// a reversed copy of each successor run beside them. With its buffers
-    /// sized up front it measured 0.83x the core form on
-    /// `cfg_clone_make_reducible_weighted` (a 4-block graph, walked once per
-    /// split) and 0.90x on `cfg_cycle_forest_reducible_nest`, and the sizing
-    /// alone 0.82x against growing the buffers by push, with
-    /// `cfg_cycle_forest_random_1m` level throughout.
+    /// sized up front it measured 0.90x the core form on
+    /// `cfg_cycle_forest_reducible_nest`, with `cfg_cycle_forest_random_1m`
+    /// level. On a 4-block graph walked once per node split, a bench since
+    /// removed with the node-splitting transform, it measured 0.83x the core
+    /// form, and the sizing alone 0.82x against growing the buffers by push.
     fn new<G, A>(axis: A, graph: &G, roots: impl IntoIterator<Item = N>) -> Self
     where
         G: GraphView<NodeId = N>,
         A: Adjacency,
     {
         // Every buffer starts at the size the graph allows, so a small graph
-        // walked many times, as `make_reducible` does, never grows one by
-        // reallocation. The edges filed are a tree edge per block but the
-        // roots, and in a control-flow graph about as many others.
+        // walked many times never grows one by reallocation. The edges filed
+        // are a tree edge per block but the roots, and in a control-flow graph
+        // about as many others.
         let node_bound = graph.node_bound();
         let edges = 2 * node_bound;
         let mut walk = Self {
