@@ -224,7 +224,6 @@ pub use analysis::control_tree::{
     SwitchCase,
 };
 pub use analysis::metrics::{CfgMetrics, GraphMetrics};
-pub use analysis::pattern::{Pattern, detect_patterns, empty_trampolines};
 pub use block::{BasicBlock, BlockId, BlockTag};
 pub use builder::{
     AddressBuildError, AddressCfgOptions, AddressEdgeInfo, AddressGraph, AddressHandler,

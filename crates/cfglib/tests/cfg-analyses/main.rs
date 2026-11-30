@@ -1,5 +1,5 @@
 //! Integration tests: a code-quality tool consuming cfglib's CFG analyses
-//! (pattern detection, loop depths) over a toy three-address statement
+//! (loop depths, block splitting) over a toy three-address statement
 //! language with named locals.
 //!
 //! Every analysis is judged by hand-labeled fixtures or by a brute-force
@@ -9,6 +9,5 @@
 pub mod rng;
 
 mod nesting;
-mod patterns;
 mod splitting;
 mod stmt;

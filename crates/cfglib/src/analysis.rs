@@ -4,4 +4,3 @@
 
 pub mod control_tree;
 pub mod metrics;
-pub mod pattern;

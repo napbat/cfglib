@@ -1,14 +1,13 @@
 use cfglib::{
     BlockHashes, BlockId, CascadeDiff, Cfg, CfgDiff, DominatorTree, EdgeKind, LoopForest,
-    MatchLevel, RegionDiff, detect_patterns, empty_trampolines,
+    MatchLevel, RegionDiff,
 };
 
 use super::BenchmarkSuite;
 use super::fixtures::ApiInst;
-use crate::fixtures::{branchy_cfg, fixture_u32, linear_cfg};
+use crate::fixtures::{branchy_cfg, fixture_u32};
 use crate::harness::benchmark_case;
 
-const BLOCK_COUNT: usize = 256;
 /// Cases of the switch in the diff case.
 const SWITCH_CASES: usize = 4_096;
 /// Blocks of the branchy CFG in the diff case.
@@ -26,24 +25,8 @@ fn loop_cfg() -> Cfg<ApiInst> {
     cfg
 }
 
-/// `count` blocks in a line, each past the entry without instructions, so
-/// every one but the last is an empty trampoline.
-fn hollow_line(count: usize) -> Cfg<u32> {
-    let mut cfg = Cfg::new();
-    let mut previous = cfg.entry();
-    cfg.block_mut(previous).push(0);
-    for _ in 1..count {
-        let next = cfg.new_block();
-        cfg.add_edge(previous, next, EdgeKind::Fallthrough);
-        previous = next;
-    }
-    cfg
-}
-
-fn register_metrics_and_patterns(suite: &mut BenchmarkSuite<'_>) {
+fn register_metrics(suite: &mut BenchmarkSuite<'_>) {
     let cfg = loop_cfg();
-    let graph = linear_cfg(BLOCK_COUNT);
-    let hollow = hollow_line(BLOCK_COUNT);
 
     benchmark_case!(
         suite,
@@ -51,24 +34,10 @@ fn register_metrics_and_patterns(suite: &mut BenchmarkSuite<'_>) {
         || LoopForest::compute(&cfg, &DominatorTree::compute(&cfg)).node_depths(),
         |depths: &Vec<usize>| assert!(depths.contains(&1))
     );
-    benchmark_case!(
-        suite,
-        "api_detect_patterns",
-        covers[detect_patterns],
-        || detect_patterns(&graph),
-        |result: &Vec<_>| assert_ne!(result.as_slice(), [])
-    );
-    benchmark_case!(
-        suite,
-        "api_empty_trampolines",
-        covers[empty_trampolines],
-        || empty_trampolines(&hollow),
-        |result: &Vec<BlockId>| assert_eq!(result.len(), BLOCK_COUNT - 2)
-    );
 }
 
 pub(super) fn register(suite: &mut BenchmarkSuite<'_>) {
-    register_metrics_and_patterns(suite);
+    register_metrics(suite);
     register_cfg_diff(suite);
 }
 
