@@ -142,54 +142,6 @@ pub(super) fn weighted_high_fan_out_cfg(edge_count: usize) -> (Cfg<u32>, BlockId
     (cfg, source, target)
 }
 
-pub(super) fn irreducible_cfg(cycle_nodes: usize, external_entries: usize) -> Cfg<u32> {
-    assert!(cycle_nodes >= 2);
-    let mut cfg = Cfg::new();
-    let cycle: Vec<_> = (0..cycle_nodes).map(|_| cfg.new_block()).collect();
-    cfg.add_edge(cfg.entry(), cycle[0], EdgeKind::ConditionalTrue);
-    for edge in cycle.windows(2) {
-        cfg.add_edge(edge[0], edge[1], EdgeKind::Fallthrough);
-    }
-    cfg.add_edge(cycle[cycle_nodes - 1], cycle[0], EdgeKind::Back);
-
-    for _ in 0..external_entries {
-        let external = cfg.new_block();
-        cfg.add_edge(cfg.entry(), external, EdgeKind::ConditionalFalse);
-        cfg.add_edge(external, cycle[1], EdgeKind::Unconditional);
-    }
-    cfg
-}
-
-pub(super) fn weighted_irreducible_cfg() -> Cfg<u32> {
-    let mut cfg = Cfg::new();
-    let entry = cfg.entry();
-    let first = cfg.new_block();
-    let second = cfg.new_block();
-    let exit = cfg.new_block();
-    for (index, block) in [entry, first, second, exit].into_iter().enumerate() {
-        cfg.block_mut(block).push(fixture_u32(index));
-    }
-
-    cfg.add_edge(entry, first, EdgeKind::ConditionalTrue);
-    cfg.add_edge(
-        entry,
-        second,
-        Edge::new(EdgeKind::ConditionalFalse).with_weight(probability(0.125)),
-    );
-    cfg.add_edge(first, second, EdgeKind::Fallthrough);
-    cfg.add_edge(
-        second,
-        first,
-        Edge::new(EdgeKind::Back).with_weight(probability(0.75)),
-    );
-    cfg.add_edge(
-        second,
-        exit,
-        Edge::new(EdgeKind::SwitchCase).with_weight(probability(0.25)),
-    );
-    cfg
-}
-
 pub(super) fn multi_latch_graph(chain_nodes: usize, latch_count: usize) -> (Graph<(), ()>, NodeId) {
     let mut graph =
         Graph::with_capacity(chain_nodes + latch_count + 1, chain_nodes + latch_count * 2);

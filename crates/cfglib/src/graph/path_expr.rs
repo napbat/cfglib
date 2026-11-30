@@ -37,8 +37,6 @@
 //! - On an irreducible view, each strongly connected group of `r` siblings in
 //!   the derived graph ([`SccDecomposition`](crate::SccDecomposition)) is solved by
 //!   Gaussian elimination at an extra O(r³).
-//!   [`make_reducible`](crate::make_reducible) removes that cost by splitting
-//!   nodes first.
 //!
 //! The order in which arena nodes are created is fixed by the dominator tree,
 //! the reverse postorder and the adjacency order of the view, so the ids are
