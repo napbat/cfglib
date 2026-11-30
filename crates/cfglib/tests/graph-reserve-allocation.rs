@@ -13,22 +13,24 @@ struct CountingAllocator;
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static BYTES: Cell<usize> = const { Cell::new(0) };
 }
 
-fn record() {
+fn record(bytes: usize) {
     if COUNTING.with(Cell::get) {
         ALLOCATIONS.with(|count| count.set(count.get() + 1));
+        BYTES.with(|total| total.set(total.get() + bytes));
     }
 }
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record();
+        record(layout.size());
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record();
+        record(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
 
@@ -37,7 +39,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
-        record();
+        record(new_size);
         unsafe { System.realloc(pointer, old, new_size) }
     }
 }
@@ -47,11 +49,19 @@ static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Allocation requests `operation` makes on this thread.
 fn allocations_during<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    let (result, allocations, _) = requests_during(operation);
+    (result, allocations)
+}
+
+/// Allocation requests `operation` makes on this thread, and the bytes they
+/// ask for.
+fn requests_during<T>(operation: impl FnOnce() -> T) -> (T, usize, usize) {
     ALLOCATIONS.with(|count| count.set(0));
+    BYTES.with(|total| total.set(0));
     COUNTING.with(|counting| counting.set(true));
     let result = operation();
     COUNTING.with(|counting| counting.set(false));
-    (result, ALLOCATIONS.with(Cell::get))
+    (result, ALLOCATIONS.with(Cell::get), BYTES.with(Cell::get))
 }
 
 /// A chain of `count` nodes, compacted into the base.
@@ -127,6 +137,21 @@ fn reserving_nodes_alone_covers_node_appends() {
     assert!(
         !graph.is_compact(),
         "the appended nodes are in the delta until the next compaction"
+    );
+}
+
+#[test]
+fn reserving_nodes_alone_adds_no_per_node_state_for_the_base() {
+    // The delta chains keep one slot per node of the whole store once the
+    // delta holds an edge. A reservation of nodes alone on a compacted store
+    // must not size them, so its cost follows the reserved nodes, not the
+    // ten thousand nodes of the base.
+    const BASE: u32 = 10_000;
+    let (mut graph, _) = compacted_chain(BASE);
+    let ((), _, bytes) = requests_during(|| graph.reserve(16, 0));
+    assert!(
+        bytes < BASE as usize,
+        "reserving 16 nodes asked for {bytes} bytes on a {BASE}-node base"
     );
 }
 
