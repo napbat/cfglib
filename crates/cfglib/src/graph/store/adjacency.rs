@@ -89,6 +89,15 @@ impl DeltaChains {
         }
     }
 
+    /// Reserve room for `node_slots` node slots in all and for `edges` more
+    /// delta edges, so that the appends that fill them, the materializing one
+    /// included, never reallocate.
+    pub(super) fn reserve(&mut self, node_slots: usize, edges: usize) {
+        self.last
+            .reserve(node_slots.saturating_sub(self.last.len()));
+        self.next.reserve(edges);
+    }
+
     /// How many node slots the chains have materialized, which is the whole
     /// of what the delta costs per node.
     #[cfg(test)]
