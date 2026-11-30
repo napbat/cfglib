@@ -42,8 +42,9 @@ use alloc::vec::Vec;
 ///
 /// A pass sizes the marks with [`new`](Self::new) or, as a scratch does on
 /// entry, with [`grow_to`](Self::grow_to); marks by hand with
-/// [`mark`](Self::mark) and [`is_marked`](Self::is_marked); and clears them
-/// with [`reset`](Self::reset) between two walks.
+/// [`mark`](Self::mark) and [`is_marked`](Self::is_marked), or tests and
+/// marks in one step with [`insert`](Self::insert); and clears them with
+/// [`reset`](Self::reset) between two walks.
 ///
 /// # Examples
 ///
@@ -128,6 +129,22 @@ impl EpochMarks {
         self.stamps[index] = self.epoch;
     }
 
+    /// Mark `index` for the current epoch, and return whether it was
+    /// unmarked: the test-then-mark of a walk that visits a node once, as
+    /// [`BTreeSet::insert`](alloc::collections::BTreeSet::insert) reports a
+    /// new element.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is beyond the nodes the marks cover.
+    #[inline]
+    pub fn insert(&mut self, index: usize) -> bool {
+        let stamp = &mut self.stamps[index];
+        let new = *stamp != self.epoch;
+        *stamp = self.epoch;
+        new
+    }
+
     /// Un-mark `index`, the unwind of a walk that marks per path.
     #[inline]
     pub(crate) fn unmark(&mut self, index: usize) {
@@ -176,6 +193,31 @@ mod tests {
         marks.grow_to(1);
         assert!(marks.is_marked(2), "growing never shrinks");
         assert!(!marks.is_marked(5));
+    }
+
+    #[test]
+    fn insert_reports_whether_the_index_was_unmarked() {
+        let mut marks = EpochMarks::new(3);
+        assert!(marks.insert(1), "a fresh index is new");
+        assert!(!marks.insert(1), "a marked index is not");
+        assert!(marks.is_marked(1));
+        assert!(!marks.is_marked(0), "inserting marks only its index");
+
+        marks.mark(2);
+        assert!(!marks.insert(2), "an index marked by `mark` is not new");
+
+        marks.reset();
+        assert!(marks.insert(1), "a reset makes every index new again");
+        marks.epoch = u32::MAX;
+        assert!(marks.insert(0));
+        marks.reset();
+        assert!(marks.insert(0), "and so does a reset that wraps the epoch");
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn inserting_beyond_the_marked_nodes_panics() {
+        EpochMarks::new(2).insert(2);
     }
 
     #[test]
