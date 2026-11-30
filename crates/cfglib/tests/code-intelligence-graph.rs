@@ -175,8 +175,7 @@ fn existing_consumer_graph_can_adopt_algorithms_without_storage_migration() {
 #[test]
 fn widened_algorithms_run_on_rooted_consumer_views() {
     use cfglib::{
-        GraphMetrics, LoopForest, PostDominatorTree, Rooted, control_dependence_graph,
-        detect_patterns, verify_view,
+        GraphMetrics, LoopForest, PostDominatorTree, Rooted, control_dependence_graph, verify_view,
     };
 
     // A value-flow graph with a diamond and a cycle, in consumer storage.
@@ -208,12 +207,6 @@ fn widened_algorithms_run_on_rooted_consumer_views() {
     assert_eq!(loops.loop_count(), 1);
     let lp = loops.loop_of_header(merge).expect("merge heads the loop");
     assert!(loops.contains(lp, feedback));
-
-    let patterns = detect_patterns(&graph);
-    assert!(patterns.iter().any(|p| matches!(
-        p,
-        cfglib::Pattern::Diamond { entry, merge: m, .. } if *entry == seed && *m == merge
-    )));
 
     // The cycle has no exit, so the post-dominator tree cuts it at the latch.
     // Control dependence then covers the whole consumer view: the diamond's

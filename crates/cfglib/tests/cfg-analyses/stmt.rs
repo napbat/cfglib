@@ -1,7 +1,7 @@
 //! The statement language the analyses read: three-address statements over
 //! named locals, with declared effects and returns.
 
-use cfglib::{BlockId, Cfg, EdgeId, EdgeKind, Flow, FlowControl, FlowEffect, InstrInfo};
+use cfglib::{BlockId, Cfg, Flow, FlowControl, FlowEffect, InstrInfo};
 
 pub type Local = &'static str;
 
@@ -15,7 +15,6 @@ pub enum Kind {
     Compute,
     Return,
     Effect,
-    Plain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +56,6 @@ impl Stmt {
     pub fn ret() -> Self {
         Self::new(Kind::Return)
     }
-
-    pub fn plain() -> Self {
-        Self::new(Kind::Plain)
-    }
 }
 
 impl InstrInfo for Stmt {
@@ -82,7 +77,7 @@ impl FlowControl for Stmt {
     fn flow_effect(&self) -> FlowEffect<(), ()> {
         FlowEffect::Flow(match self.kind {
             Kind::Return => Flow::Return,
-            Kind::Compute | Kind::Effect | Kind::Plain => Flow::Next,
+            Kind::Compute | Kind::Effect => Flow::Next,
         })
     }
 }
@@ -95,15 +90,6 @@ pub fn block<E>(cfg: &mut Cfg<Stmt, E>, statements: impl IntoIterator<Item = Stm
     let block = cfg.new_block();
     cfg.block_mut(block).instructions_mut().extend(statements);
     block
-}
-
-pub fn link<E: Default>(
-    cfg: &mut Cfg<Stmt, E>,
-    source: BlockId,
-    target: BlockId,
-    kind: EdgeKind,
-) -> EdgeId {
-    cfg.add_edge(source, target, kind)
 }
 
 pub fn fill<E>(cfg: &mut Cfg<Stmt, E>, at: BlockId, statements: impl IntoIterator<Item = Stmt>) {
