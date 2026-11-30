@@ -37,6 +37,16 @@ impl LiveSet {
         }
     }
 
+    /// Reserve room for at least `slots` more bits.
+    pub(super) fn reserve(&mut self, slots: usize) {
+        let words = self
+            .len
+            .checked_add(slots)
+            .expect("capacity overflow")
+            .div_ceil(BITS_PER_WORD);
+        self.words.reserve(words.saturating_sub(self.words.len()));
+    }
+
     /// Append one live slot and return its index.
     pub(super) fn push_live(&mut self) -> usize {
         let index = self.len;

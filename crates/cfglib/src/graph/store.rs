@@ -291,6 +291,42 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
         }
     }
 
+    /// Reserve room for at least `nodes` more nodes and `edges` more edges,
+    /// so that many [`add_node`](Self::add_node) and
+    /// [`add_edge`](Self::add_edge) calls append without reallocating.
+    ///
+    /// The reservation covers the delta, where every append goes: its node
+    /// and edge arrays, the liveness bits of both, and the delta chains. The
+    /// compressed base is never reserved, because nothing is ever appended to
+    /// it; [`compact`](Self::compact) rebuilds it at its exact size. The chains
+    /// keep one slot per node of the whole store, base included, but only once
+    /// the delta holds an edge, so they are reserved only when it will: when
+    /// `edges` is nonzero or the delta already holds an edge. A compacted
+    /// store that only gains nodes therefore still carries no per-node delta
+    /// state.
+    ///
+    /// [`with_capacity`](Graph::with_capacity) is the same reservation on an
+    /// empty store. Reserve on an existing one when its growth is known only
+    /// after it was created, such as the edge count of a build that adds its
+    /// nodes first.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a new capacity overflows, as [`Vec::reserve`] does.
+    pub fn reserve(&mut self, nodes: usize, edges: usize) {
+        self.delta_nodes.reserve(nodes);
+        self.delta_edges.reserve(edges);
+        self.live_nodes.reserve(nodes);
+        self.live_edges.reserve(edges);
+        if edges > 0 || !self.delta_edges.is_empty() {
+            let node_slots = self
+                .node_bound()
+                .checked_add(nodes)
+                .expect("capacity overflow");
+            self.chains.reserve(node_slots, edges);
+        }
+    }
+
     /// Add a node and return its stable identity.
     ///
     /// Constant time, and no allocation beyond the amortized growth of the
