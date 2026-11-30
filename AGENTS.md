@@ -90,11 +90,11 @@ Follow the Cargo package layout:
   builds a certificate, `ControlTree::compute_treating_empty` structures the program with some
   blocks emptied, `nearest_common_dominator_among` takes a set and skips its unreachable nodes).
   An accessor may name its argument with a preposition when no other function does its job
-  (`WeakTopologicalOrder::head_of`, `StackPartialPathDatabase::paths_from`).
+  (`WeakTopologicalOrder::head_of`).
 - An analysis that starts from a root takes a `RootedView`. Choose the root with `Rooted` and the
   direction with `Reversed`; do not add a separate root or direction parameter. A walk or a
-  query that takes its own start nodes (the traversals, `search`, `min_label_relaxation`,
-  `common_ancestors`) takes the direction as a value: the one `Direction { Forward, Backward }`.
+  query that takes its own start nodes (the traversals, `search`, `min_label_relaxation`) takes
+  the direction as a value: the one `Direction { Forward, Backward }`.
 - A config is a plain struct with public fields that implements `Default`. Do not add `with_*`
   setters to it. Share a bound instead of redeclaring it (one depth bound, one step limit). A
   value type with private fields may offer `with_*` builder methods (`Edge::with_weight`).
