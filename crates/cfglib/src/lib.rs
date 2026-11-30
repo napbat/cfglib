@@ -290,9 +290,7 @@ pub use graph::dot::{
     DotEdgeAttributes, DotEdgeStyle, DotRankDir, DotStyle, plain_edge_attributes, to_dot, write_dot,
 };
 pub use graph::dyck::{BidirectedDyck, bidirected_dyck_classes};
-pub use graph::edge_traverse::{
-    breadth_first_edges, depth_first_edges, shortest_path_edges, shortest_path_edges_in,
-};
+pub use graph::edge_traverse::{breadth_first_edges, depth_first_edges};
 pub use graph::edge_view::{EdgeRef, EdgeView, FilteredEdges};
 pub use graph::eh::{EhBlockKind, EhModel};
 pub use graph::epoch::EpochMarks;
@@ -342,9 +340,8 @@ pub use graph::store::{
 pub use graph::structure::{BackEdge, find_back_edges, is_reducible};
 pub use graph::text::{TextError, TextErrorKind, TextStyle, parse_text, to_text, write_text};
 pub use graph::traverse::{
-    CommonAncestor, ShortestPathScratch, breadth_first, common_ancestors, depth_first_postorder,
-    depth_first_preorder, nearest_common_ancestor, reachable, reverse_postorder, shortest_path,
-    shortest_path_in, topological_sort, topological_sort_or_cycle,
+    breadth_first, depth_first_postorder, depth_first_preorder, reachable, reverse_postorder,
+    topological_sort, topological_sort_or_cycle,
 };
 pub use graph::tree_decomposition::{EliminationHeuristic, TreeDecomposition};
 pub use graph::verify::{VerifyError, VerifyReport, verify_edge_view, verify_view};

@@ -28,7 +28,6 @@ as approximate. Mutation timings include the fixture clone named by each case.
 | `cfg_control_dependence_graph` | 2,347,700 | 75,800 | 30.97x |
 | `directed_node_fixpoint_bool` | 444,833 | 21,611 | 20.58x |
 | `directed_breadth_first_edges` | 100,560 | 14,963 | 6.72x |
-| `directed_shortest_path_edges` | 99,655 | 15,906 | 6.27x |
 | `cfg_clone_merge_linear` | 131,924,300 | 110,867 | 1,189.94x |
 | `cfg_clone_remove_empty_chain` | 47,257,400 | 84,708 | 557.88x |
 | `cfg_clone_redirect_high_fan_in` | 6,900,500 | 82,150 | 84.00x |

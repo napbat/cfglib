@@ -10,12 +10,11 @@
 //! # Sizing
 //!
 //! Every reusable scratch of the crate — [`SearchScratch`](crate::SearchScratch),
-//! [`ShortestPathScratch`](crate::ShortestPathScratch), the dominator and cut
-//! scratches, and the marks here — follows one policy: it starts empty
-//! ([`Default`]) and grows on entry to fit the graph it is handed, keeping
-//! what it holds. A scratch therefore serves a sequence of graphs of any
-//! size, allocates only while it grows to the largest of them, and never
-//! panics because a graph outgrew it.
+//! the dominator and cut scratches, and the marks here — follows one policy:
+//! it starts empty ([`Default`]) and grows on entry to fit the graph it is
+//! handed, keeping what it holds. A scratch therefore serves a sequence of
+//! graphs of any size, allocates only while it grows to the largest of them,
+//! and never panics because a graph outgrew it.
 
 extern crate alloc;
 use alloc::vec;

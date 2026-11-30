@@ -2,7 +2,7 @@
 
 use cfglib::{
     DenseId, Direction, DominatorTree, Graph, GraphView, Rooted, SccDecomposition, SccNumbering,
-    breadth_first, shortest_path, topological_sort,
+    breadth_first, topological_sort,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +88,8 @@ fn symtree_like_value_flow_uses_generic_storage_and_reverse_queries() {
         vec![seed, parameter, call_result, output]
     );
     assert_eq!(
-        shortest_path(&graph, output, seed, Direction::Backward),
-        Some(vec![output, call_result, parameter, seed])
+        breadth_first(&graph, output, Direction::Backward),
+        vec![output, call_result, parameter, seed]
     );
     assert_eq!(graph.edge(assignment).payload().kind, FlowKind::Assign);
     assert_eq!(graph.edge(assignment).payload().path, "src/main.rs");
@@ -163,10 +163,12 @@ fn existing_consumer_graph_can_adopt_algorithms_without_storage_migration() {
     assert_eq!(dominators.idom(merge), Some(root));
     assert!(SccDecomposition::compute(&graph, SccNumbering::LeavesFirst).is_dag(&graph));
     assert_eq!(
-        shortest_path(&graph, root, merge, Direction::Forward)
-            .unwrap()
-            .len(),
-        3
+        breadth_first(&graph, root, Direction::Forward),
+        vec![root, 1, 2, merge]
+    );
+    assert_eq!(
+        breadth_first(&graph, merge, Direction::Backward),
+        vec![merge, 1, 2, root]
     );
 }
 

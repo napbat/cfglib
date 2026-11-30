@@ -674,7 +674,7 @@ fn summaries_over_random_call_graphs_are_the_reachable_sets_a_search_finds() {
         let summaries = propagate_summaries(&graph, &Reached, SummaryConfig::default());
         for (function, reached) in summaries.iter().enumerate() {
             let expected: BTreeSet<usize> = digraph
-                .distances(function, true, None)
+                .distances(function, true)
                 .into_iter()
                 .enumerate()
                 .filter_map(|(node, distance)| distance.map(|_| node))

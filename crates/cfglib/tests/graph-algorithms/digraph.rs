@@ -58,49 +58,20 @@ impl Digraph {
         }
     }
 
-    /// Hop counts from `start`, `None` where unreachable or beyond `limit` hops.
-    pub(crate) fn distances(
-        &self,
-        start: usize,
-        forward: bool,
-        limit: Option<usize>,
-    ) -> Vec<Option<usize>> {
-        self.discovery(start, forward, limit).1
-    }
-
-    /// The order a breadth-first walk from `start` first reaches each node.
-    pub(crate) fn discovery_order(
-        &self,
-        start: usize,
-        forward: bool,
-        limit: Option<usize>,
-    ) -> Vec<usize> {
-        self.discovery(start, forward, limit).0
-    }
-
-    fn discovery(
-        &self,
-        start: usize,
-        forward: bool,
-        limit: Option<usize>,
-    ) -> (Vec<usize>, Vec<Option<usize>>) {
+    /// Hop counts from `start`, `None` where unreachable.
+    pub(crate) fn distances(&self, start: usize, forward: bool) -> Vec<Option<usize>> {
         let mut distance = vec![None; self.nodes];
-        let mut order = vec![start];
         distance[start] = Some(0);
         let mut queue = VecDeque::from([start]);
         while let Some(node) = queue.pop_front() {
             let steps = distance[node].expect("a queued node has a distance");
-            if limit.is_some_and(|limit| steps >= limit) {
-                continue;
-            }
             for &next in self.neighbors(node, forward) {
                 if distance[next].is_none() {
                     distance[next] = Some(steps + 1);
-                    order.push(next);
                     queue.push_back(next);
                 }
             }
         }
-        (order, distance)
+        distance
     }
 }
