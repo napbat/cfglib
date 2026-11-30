@@ -34,7 +34,7 @@ fn every_pair_matches_the_breadth_first_distances_in_both_modes() {
         let digraph = Digraph::random(&mut Rng::lcg(seed + 130, 33), nodes, nodes + nodes / 2);
         let graph = digraph.graph();
         let distances: Vec<_> = (0..nodes)
-            .map(|source| digraph.distances(source, true, None))
+            .map(|source| digraph.distances(source, true))
             .collect();
         for config in configs {
             let index = ReachIndex::compute(&graph, config);

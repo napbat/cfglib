@@ -16,8 +16,8 @@ use core::ops::ControlFlow;
 use super::edge_view::{EdgeRef, EdgeView};
 use super::search::Visit;
 use super::traverse::{
-    Adjacency, DepthFirstStack, DepthFirstVisitor, Incoming, Outgoing, ShortestPathScratch,
-    StepKind, Steps, breadth_first_core, by_axis, depth_first_core, edge_path_in,
+    Adjacency, DepthFirstStack, DepthFirstVisitor, Incoming, Outgoing, StepKind, Steps,
+    breadth_first_core, by_axis, depth_first_core,
 };
 use super::view::{DenseId, Direction, assert_in_bound};
 
@@ -231,72 +231,6 @@ fn depth_first_edge_walk<G: EdgeView, A: EdgeAdjacency>(
     order.0
 }
 
-/// The edges of a shortest path from `from` to `to` along `direction` edges.
-///
-/// The edge-identity form of [`shortest_path`](crate::shortest_path), with
-/// the same bidirectional search, cost, tie-break and adjacency requirement,
-/// over [`outgoing`](EdgeView::outgoing) and [`incoming`](EdgeView::incoming).
-/// `from == to` is the empty path, and parallel edges stay distinct, so the
-/// witness names the edge it took. Each call allocates its own
-/// [`ShortestPathScratch`]; [`shortest_path_edges_in`] reuses one.
-///
-/// # Panics
-///
-/// Panics when either endpoint is outside the view, when the node or edge
-/// bound exceeds `u32::MAX`, or when the view violates its dense node/edge
-/// identity contract.
-///
-/// # Examples
-///
-/// ```
-/// use cfglib::{Direction, Graph, shortest_path_edges};
-///
-/// let mut graph = Graph::<(), &str>::new();
-/// let [a, b, c] = [(); 3].map(|()| graph.add_node(()));
-/// let first = graph.add_edge(a, b, "first");
-/// graph.add_edge(a, b, "parallel");
-/// let second = graph.add_edge(b, c, "second");
-///
-/// assert_eq!(
-///     shortest_path_edges(&graph, a, c, Direction::Forward),
-///     Some(vec![first, second]),
-/// );
-/// ```
-#[must_use]
-pub fn shortest_path_edges<G: EdgeView>(
-    graph: &G,
-    from: G::NodeId,
-    to: G::NodeId,
-    direction: Direction,
-) -> Option<Vec<G::EdgeId>> {
-    edge_path_in(
-        &mut ShortestPathScratch::default(),
-        graph,
-        from,
-        to,
-        direction,
-    )
-}
-
-/// [`shortest_path_edges`] over a caller-owned [`ShortestPathScratch`], for a
-/// pass that asks many point-to-point questions.
-///
-/// # Panics
-///
-/// Panics when either endpoint is outside the view, when the node or edge
-/// bound exceeds `u32::MAX`, or when the view violates its dense node/edge
-/// identity contract.
-#[must_use]
-pub fn shortest_path_edges_in<G: EdgeView>(
-    scratch: &mut ShortestPathScratch,
-    graph: &G,
-    from: G::NodeId,
-    to: G::NodeId,
-    direction: Direction,
-) -> Option<Vec<G::EdgeId>> {
-    edge_path_in(scratch, graph, from, to, direction)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,19 +267,11 @@ mod tests {
 
     #[test]
     fn filtered_view_walk_never_rebuilds_or_renumbers() {
-        let (graph, [a, _, c]) = fixture();
+        let (graph, [a, _, _]) = fixture();
         let rooted = Rooted::new(&graph, a);
         let filtered = FilteredEdges::new(&rooted, |_, payload: &&str| *payload != "z");
         let edges = breadth_first_edges(&filtered, a, Direction::Forward);
         assert_eq!(payloads(&filtered, &edges), ["x", "y", "cycle"]);
-        assert_eq!(
-            shortest_path_edges(&filtered, a, c, Direction::Forward)
-                .unwrap()
-                .len(),
-            2
-        );
-        let incoming = shortest_path_edges(&filtered, c, a, Direction::Backward).unwrap();
-        assert_eq!(payloads(&filtered, &incoming), ["y", "x"]);
     }
 
     #[test]

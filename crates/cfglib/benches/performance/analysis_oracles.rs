@@ -1,43 +1,11 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use cfglib::{
-    BlockId, Cfg, CommonAncestor, Direction, DominanceFrontiers, DominatorTree, EdgeId, Facts,
-    Graph, NodeId, PostDominatorTree, PostNode,
+    BlockId, Cfg, DominanceFrontiers, DominatorTree, EdgeId, Facts, Graph, NodeId,
+    PostDominatorTree, PostNode,
 };
 
 use super::fixtures::{WIDE_FACT_WORDS, fixture_u32};
-use super::structural_oracles::has_directed_edge;
-
-pub(super) fn directed_distances(
-    graph: &Graph<(), ()>,
-    start: NodeId,
-    direction: Direction,
-) -> (Vec<usize>, Vec<NodeId>) {
-    let mut distances = vec![usize::MAX; graph.node_bound()];
-    let mut order = Vec::with_capacity(graph.node_bound());
-    let mut queue = VecDeque::new();
-    distances[start.index()] = 0;
-    queue.push_back(start);
-    while let Some(node) = queue.pop_front() {
-        order.push(node);
-        let adjacent: Vec<_> = match direction {
-            Direction::Forward => graph.outgoing(node).collect(),
-            Direction::Backward => graph.incoming(node).collect(),
-        };
-        for edge_id in adjacent {
-            let edge = graph.edge(edge_id);
-            let next = match direction {
-                Direction::Forward => edge.target(),
-                Direction::Backward => edge.source(),
-            };
-            if distances[next.index()] == usize::MAX {
-                distances[next.index()] = distances[node.index()] + 1;
-                queue.push_back(next);
-            }
-        }
-    }
-    (distances, order)
-}
 
 pub(super) fn reference_cfg_preorder(cfg: &Cfg<u32>) -> Vec<BlockId> {
     let mut visited = vec![false; cfg.block_bound()];
@@ -101,56 +69,6 @@ pub(super) fn assert_edge_traversal(edges: &[EdgeId], graph: &Graph<(), ()>) {
         }
     }
     assert_eq!(edges, expected);
-}
-
-pub(super) fn assert_node_path(path: &[NodeId], graph: &Graph<(), ()>, from: NodeId, to: NodeId) {
-    assert_eq!(path.first(), Some(&from));
-    assert_eq!(path.last(), Some(&to));
-    let (distances, _) = directed_distances(graph, from, Direction::Forward);
-    assert_eq!(path.len(), distances[to.index()] + 1);
-    assert!(
-        path.windows(2)
-            .all(|pair| has_directed_edge(graph, pair[0], pair[1]))
-    );
-}
-
-pub(super) fn assert_edge_path(
-    path: &[cfglib::EdgeId],
-    graph: &Graph<(), ()>,
-    from: NodeId,
-    to: NodeId,
-) {
-    let (distances, _) = directed_distances(graph, from, Direction::Forward);
-    assert_eq!(path.len(), distances[to.index()]);
-    let mut current = from;
-    let mut seen = BTreeSet::new();
-    for &edge_id in path {
-        assert!(seen.insert(edge_id), "shortest path repeated an edge");
-        let edge = graph.edge(edge_id);
-        assert_eq!(edge.source(), current);
-        current = edge.target();
-    }
-    assert_eq!(current, to);
-}
-
-pub(super) fn assert_common_ancestor_results(
-    results: &[CommonAncestor<NodeId>],
-    graph: &Graph<(), ()>,
-    a: NodeId,
-    b: NodeId,
-) {
-    let (from_a, _) = directed_distances(graph, a, Direction::Backward);
-    let (from_b, b_order) = directed_distances(graph, b, Direction::Backward);
-    let expected: Vec<_> = b_order
-        .into_iter()
-        .filter(|node| from_a[node.index()] != usize::MAX)
-        .map(|node| CommonAncestor {
-            node,
-            from_a: from_a[node.index()],
-            from_b: from_b[node.index()],
-        })
-        .collect();
-    assert_eq!(results, expected);
 }
 
 pub(super) fn assert_branchy_dominators(dominators: &DominatorTree, node_count: usize) {

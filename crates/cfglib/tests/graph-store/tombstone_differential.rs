@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use cfglib::{
     Direction, EdgeId, Graph, NodeId, NodeOrder, Renumbering, breadth_first, depth_first_preorder,
-    reachable, shortest_path,
+    reachable,
 };
 
 use crate::reference_model::Reference;
@@ -124,23 +124,12 @@ struct Observation {
     breadth_first_backward: Vec<usize>,
     preorder: Vec<usize>,
     reachable: Vec<bool>,
-    distances: Vec<Option<usize>>,
 }
 
 fn observe(graph: &Store) -> BTreeMap<usize, Observation> {
     graph
         .node_ids()
         .map(|node| {
-            let distances = (0..graph.node_bound())
-                .map(|slot| {
-                    let target = NodeId::from_index(slot);
-                    if !graph.contains_node(target) {
-                        return None;
-                    }
-                    shortest_path(graph, node, target, Direction::Forward)
-                        .map(|path| path.len() - 1)
-                })
-                .collect();
             let observation = Observation {
                 successors: indexes(graph.successors(node).collect()),
                 predecessors: indexes(graph.predecessors(node).collect()),
@@ -150,7 +139,6 @@ fn observe(graph: &Store) -> BTreeMap<usize, Observation> {
                 breadth_first_backward: indexes(breadth_first(graph, node, Direction::Backward)),
                 preorder: indexes(depth_first_preorder(graph, node, Direction::Forward)),
                 reachable: reachable(graph, [node], Direction::Forward),
-                distances,
             };
             (node.index(), observation)
         })
@@ -171,15 +159,9 @@ fn translate(
     };
     let map_all = |olds: &[usize]| olds.iter().map(|&old| map(old)).collect::<Vec<_>>();
     let mut reachable = vec![false; new_bound];
-    let mut distances = vec![None; new_bound];
     for (old, &yes) in observation.reachable.iter().enumerate() {
         if yes {
             reachable[map(old)] = true;
-        }
-    }
-    for (old, &distance) in observation.distances.iter().enumerate() {
-        if distance.is_some() {
-            distances[map(old)] = distance;
         }
     }
     Observation {
@@ -191,7 +173,6 @@ fn translate(
         breadth_first_backward: map_all(&observation.breadth_first_backward),
         preorder: map_all(&observation.preorder),
         reachable,
-        distances,
     }
 }
 
@@ -310,40 +291,6 @@ fn assert_traversals_match_reference(
     }
 }
 
-/// From a live node, a shortest path exists to exactly the live nodes the reference reaches, has
-/// the reference's length, and follows edges of the reference.
-fn assert_shortest_paths_match_reference(
-    graph: &Store,
-    reference: &Reference,
-    live: &[usize],
-    node: usize,
-) {
-    let id = NodeId::from_index(node);
-    let distances = reference.distances(node);
-    for &target in live {
-        let path = shortest_path(graph, id, NodeId::from_index(target), Direction::Forward);
-        let Some(expected) = distances[target] else {
-            assert!(path.is_none(), "n{node} cannot reach n{target}");
-            continue;
-        };
-        let path = indexes(path.expect("the reference reaches the target"));
-        assert_eq!(
-            path.len(),
-            expected + 1,
-            "length of the path n{node} to n{target}"
-        );
-        assert_eq!((path[0], path[path.len() - 1]), (node, target));
-        for hop in path.windows(2) {
-            assert!(
-                reference.neighbors(hop[0], true).contains(&hop[1]),
-                "n{} to n{} is not an edge",
-                hop[0],
-                hop[1]
-            );
-        }
-    }
-}
-
 fn assert_matches_reference(graph: &Store, reference: &Reference, exact_order: bool) {
     let live = reference.live_nodes();
     assert_enumeration_matches_reference(graph, reference, &live);
@@ -351,7 +298,6 @@ fn assert_matches_reference(graph: &Store, reference: &Reference, exact_order: b
     for &node in &live {
         assert_node_matches_reference(graph, reference, node, exact_order);
         assert_traversals_match_reference(graph, reference, node, exact_order);
-        assert_shortest_paths_match_reference(graph, reference, &live, node);
     }
 }
 
@@ -397,9 +343,10 @@ fn the_scenarios_hold_the_shapes_the_oracle_is_meant_to_cover() {
             reaches > 10,
             "seed {seed}: the largest reachable set has {reaches} nodes"
         );
-        let deepest = observe(&graph)
-            .values()
-            .flat_map(|observation| observation.distances.iter().flatten().copied())
+        let deepest = reference
+            .live_nodes()
+            .into_iter()
+            .flat_map(|node| reference.distances(node).into_iter().flatten())
             .max()
             .expect("the scenario has paths");
         assert!(

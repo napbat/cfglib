@@ -25,7 +25,7 @@ use cfglib::{
     HornClauses, IfdsConfig, IfdsProblem, InstrInfo, KeyedGraph, NodeId, NodeOrder, NodeProblem,
     PostDominatorTree, Region, RegionIndex, SccDecomposition, SccNumbering, Solve, SortedMap,
     Supergraph, TextError, breadth_first, parse_cfg_listing, parse_text, remove_unreachable_mapped,
-    shortest_path, simplify_mapped, solve_ifds, solve_node_problem, topological_sort, verify,
+    simplify_mapped, solve_ifds, solve_node_problem, topological_sort, verify,
 };
 
 /// An instruction a consumer owns: its text, and the variables it reads and
@@ -247,10 +247,6 @@ fn a_graph_store_runs_traversals_and_components_on_owned_payloads() {
         graph.add_edge(window[0], window[1], "next".to_string());
     }
     assert_eq!(topological_sort(&graph), Some(ids.clone()));
-    assert_eq!(
-        shortest_path(&graph, ids[0], ids[3], Direction::Forward),
-        Some(ids.clone())
-    );
     assert_eq!(
         breadth_first(&graph, ids[3], Direction::Backward),
         [ids[3], ids[2], ids[1], ids[0]]

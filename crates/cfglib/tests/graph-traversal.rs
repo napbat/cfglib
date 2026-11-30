@@ -1,9 +1,8 @@
 //! Integration tests: traversal orders over stores with removed nodes.
 
 use cfglib::{
-    Direction, Graph, GraphView, NodeId, NodeOrder, breadth_first, common_ancestors,
-    depth_first_postorder, depth_first_preorder, nearest_common_ancestor, reachable,
-    reverse_postorder, scan_predecessors, shortest_path, topological_sort,
+    Direction, Graph, GraphView, NodeId, NodeOrder, breadth_first, depth_first_postorder,
+    depth_first_preorder, reachable, reverse_postorder, scan_predecessors, topological_sort,
 };
 
 #[test]
@@ -88,7 +87,7 @@ fn diamond_with_a_hole() -> (Graph<&'static str, ()>, [NodeId; 5]) {
 
 #[test]
 fn traversals_over_a_hole_equal_the_traversals_after_compaction() {
-    let (graph, [top, left, right, join, tail]) = diamond_with_a_hole();
+    let (graph, [top, _, _, _, tail]) = diamond_with_a_hole();
     let mut compacted = graph.clone();
     let renumbering = compacted.compact(NodeOrder::Insertion);
     let renumbered = |id: NodeId| renumbering.node(id).expect("a live node survives");
@@ -117,35 +116,6 @@ fn traversals_over_a_hole_equal_the_traversals_after_compaction() {
             "reverse postorder {direction:?}"
         );
     }
-
-    assert_eq!(
-        shortest_path(&graph, top, tail, Direction::Forward).map(|path| path.len()),
-        shortest_path(
-            &compacted,
-            renumbered(top),
-            renumbered(tail),
-            Direction::Forward
-        )
-        .map(|path| path.len())
-    );
-    assert_eq!(
-        nearest_common_ancestor(&graph, left, right, Direction::Forward),
-        Some(join)
-    );
-    assert_eq!(
-        nearest_common_ancestor(
-            &compacted,
-            renumbered(left),
-            renumbered(right),
-            Direction::Forward
-        ),
-        Some(renumbered(join))
-    );
-    let shared = common_ancestors(&graph, left, right, Direction::Forward, None);
-    assert_eq!(
-        shared.iter().map(|found| found.node).collect::<Vec<_>>(),
-        [join, tail]
-    );
 
     // The reachability table is slot-indexed, and the removed slot is not
     // reachable even though an edge into `join` once left it.

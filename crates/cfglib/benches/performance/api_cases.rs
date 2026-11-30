@@ -37,7 +37,6 @@ pub(super) const PUBLIC_API_FUNCTIONS: &[&str] = &[
     "canonical_hash",
     "canonical_order",
     "canonicalize_loops",
-    "common_ancestors",
     "contract_edge",
     "contract_edge_mapped",
     "control_dependence_graph",
@@ -72,7 +71,6 @@ pub(super) const PUBLIC_API_FUNCTIONS: &[&str] = &[
     "merge_blocks_mapped",
     "min_label_relaxation",
     "multiset_fingerprint",
-    "nearest_common_ancestor",
     "no_label",
     "nontermination_sensitive_controllers",
     "nontermination_sensitive_controllers_in",
@@ -107,10 +105,6 @@ pub(super) const PUBLIC_API_FUNCTIONS: &[&str] = &[
     "scan_predecessors",
     "search",
     "search_in",
-    "shortest_path",
-    "shortest_path_edges",
-    "shortest_path_edges_in",
-    "shortest_path_in",
     "simplify_mapped",
     "solve_edge_problem",
     "solve_ifds",
@@ -140,20 +134,6 @@ pub(super) fn register(suite: &mut BenchmarkSuite<'_>) {
     benchmark_coverage!(suite, "cfg_depth_first_preorder", [depth_first_preorder]);
     benchmark_coverage!(suite, "cfg_breadth_first", [breadth_first]);
     benchmark_coverage!(suite, "directed_breadth_first_edges", [breadth_first_edges]);
-    benchmark_coverage!(suite, "directed_shortest_path", [shortest_path]);
-    benchmark_coverage!(suite, "directed_shortest_path_edges", [shortest_path_edges]);
-    benchmark_coverage!(suite, "directed_shortest_path_in", [shortest_path_in]);
-    benchmark_coverage!(
-        suite,
-        "directed_shortest_path_edges_in",
-        [shortest_path_edges_in]
-    );
-    benchmark_coverage!(
-        suite,
-        "directed_nearest_common_ancestor",
-        [nearest_common_ancestor]
-    );
-    benchmark_coverage!(suite, "directed_common_ancestors", [common_ancestors]);
     benchmark_coverage!(
         suite,
         "cfg_control_dependence_graph",

@@ -6,7 +6,7 @@ use alloc::vec;
 use core::cmp::Ordering;
 
 use crate::graph::edge_view::EdgeView;
-use crate::{Direction, PathSearchConfig, shortest_path};
+use crate::{Direction, PathSearchConfig, breadth_first};
 
 use super::test_support::{Label, rank};
 use super::{
@@ -247,8 +247,8 @@ fn storage_is_an_edge_aware_graph_view() {
     assert_eq!(graph.edge(edge).source(), child);
     assert_eq!(graph.edge(edge).target(), parent);
     assert_eq!(
-        shortest_path(&graph, child, parent, Direction::Forward),
-        Some(vec![child, parent])
+        breadth_first(&graph, child, Direction::Forward),
+        vec![child, parent]
     );
 
     assert!(graph.remove_edge(edge));

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cfglib::{
     Direction, GraphView, NodeId, SearchConfig, SearchOrder, Visit, breadth_first,
-    depth_first_preorder, follow, follow_path, reachable, scan_predecessors, search, shortest_path,
+    depth_first_preorder, follow, follow_path, reachable, scan_predecessors, search,
     topological_sort,
 };
 use std::ops::ControlFlow;
@@ -257,15 +257,6 @@ fn the_backward_algorithms_agree_between_a_forward_only_view_and_the_store() {
                 reachable(&graph, [id], incoming),
                 "seed {seed}, reachable from n{start}"
             );
-            for goal in [2, 11, 24] {
-                let along_view = shortest_path(&view, start, goal, incoming).map(|path| path.len());
-                let along_graph = shortest_path(&graph, id, NodeId::from_index(goal), incoming)
-                    .map(|path| path.len());
-                assert_eq!(
-                    along_view, along_graph,
-                    "seed {seed}, n{start} back to n{goal}"
-                );
-            }
         }
     }
 }
