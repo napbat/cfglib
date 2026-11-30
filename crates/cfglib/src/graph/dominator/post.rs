@@ -503,7 +503,12 @@ impl<N: DenseId> PostDominatorTree<N> {
     ///
     /// Under [`ExitPolicy::SinkComponents`] a block of a sink class is read as
     /// the class: an arm between two blocks of one class yields nothing, and
-    /// a class that depends yields all its blocks, ascending.
+    /// a class that depends yields all its blocks, ascending. Under the
+    /// default [`ExitPolicy::CutLoops`] the cut gives every
+    /// [`cut_root`](Self::cut_roots) a virtual arm to the exit, so the one real
+    /// arm of a single-successor latch or spin yields dependents too: in an
+    /// exit-free region the answer is relative to the cut, not a branch that
+    /// selects.
     ///
     /// # Panics
     ///
@@ -597,7 +602,9 @@ impl<N: DenseId> PostDominatorTree<N> {
     /// same relation: it has the edge `x -> block` exactly when `x` is a
     /// source of `block`. Under [`ExitPolicy::SinkComponents`] a block of a
     /// sink class has the sources of its class, and no edge inside a class
-    /// makes one.
+    /// makes one. Under the default [`ExitPolicy::CutLoops`] a
+    /// [`cut_root`](Self::cut_roots) can be a source although it has a single
+    /// successor, as in [`control_dependents`](Self::control_dependents).
     ///
     /// # Panics
     ///
@@ -642,10 +649,14 @@ impl<N: DenseId> PostDominatorTree<N> {
     /// `out`.
     ///
     /// This is [`DominatorTree::iterated_frontier`] on the reverse graph: the
-    /// blocks whose branches decide whether a block of `blocks` executes,
-    /// directly or through other such branches. It is where a backward
-    /// analysis places its merges, and the blocks a dead-code pass keeps
-    /// alive for the blocks it keeps.
+    /// control-dependence sources of a block of `blocks`, directly or through
+    /// other sources. Where every block reaches an exit these are the blocks
+    /// whose branches decide whether a block of `blocks` executes; in an
+    /// exit-free region they follow the tree's [`ExitPolicy`], and under the
+    /// default [`ExitPolicy::CutLoops`] they can include a single-successor
+    /// [`cut_root`](Self::cut_roots), as in [`frontier`](Self::frontier). It is
+    /// where a backward analysis places its merges, and the blocks a dead-code
+    /// pass keeps alive for the blocks it keeps.
     ///
     /// With `filter`, the result is pruned the way liveness prunes phi
     /// placement: a block is added, and its own frontier explored, only when

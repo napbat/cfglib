@@ -3,6 +3,9 @@
 //! Node `B` is control-dependent on node `A` when `A` selects whether `B`
 //! executes. The resulting graph has one node per source node and an edge
 //! `A -> B` for that relation; node payloads retain the original identity.
+//! That reading holds where every block reaches an exit. In a region that no
+//! exit follows, the default cut can make a block with a single successor a
+//! controller (see below).
 //!
 //! The relation is the one of Pingali and Bilardi: `B` depends on an arm
 //! `A -> T` when `B` post-dominates `T` and does not strictly post-dominate
@@ -49,12 +52,59 @@ mod weak_closure;
 ///
 /// The tree decides what an exit-free region gives. Under the default
 /// [`ExitPolicy::CutLoops`](crate::ExitPolicy::CutLoops) the blocks that close
-/// such a loop control it. Under
-/// [`ExitPolicy::SinkComponents`](crate::ExitPolicy::SinkComponents) no arm
-/// inside a sink class makes an edge, a class that depends contributes an
+/// such a loop control it: the cut joins each of them to the virtual exit, so
+/// a latch or a spin with a single successor gets a second, virtual arm and
+/// becomes a controller although it selects nothing.
+/// [`PostDominatorTree::cut_roots`] lists those blocks, and
+/// [`PostDominatorTree::reaches_exit`] tells the exit-free regions apart.
+/// Under [`ExitPolicy::SinkComponents`](crate::ExitPolicy::SinkComponents) no
+/// arm inside a sink class makes an edge, a class that depends contributes an
 /// edge to each of its blocks, and the result is the nontermination-insensitive
 /// control dependence of Hecker et al.: `A -> B` when `A` has one successor
 /// that `B` post-dominates and one it does not, under sink post-dominance.
+/// There, as in [`nontermination_sensitive_controllers`], only a block with
+/// two successors controls.
+///
+/// A server loop that never exits shows the difference:
+///
+/// ```
+/// use cfglib::{
+///     Cfg, DominatorScratch, EdgeKind, ExitPolicy, NodeId, PostDominatorTree,
+///     control_dependence_graph,
+/// };
+///
+/// let mut cfg = Cfg::<u32>::new();
+/// let entry = cfg.entry();
+/// let [head, ok, err, latch] = [(); 4].map(|()| cfg.new_block());
+/// cfg.add_edge(entry, head, EdgeKind::Fallthrough);
+/// cfg.add_edge(head, ok, EdgeKind::ConditionalTrue);
+/// cfg.add_edge(head, err, EdgeKind::ConditionalFalse);
+/// cfg.add_edge(ok, latch, EdgeKind::Fallthrough);
+/// cfg.add_edge(err, latch, EdgeKind::Fallthrough);
+/// cfg.add_edge(latch, head, EdgeKind::Back);
+///
+/// let controlled_by = |policy, block: cfglib::BlockId| {
+///     let post = PostDominatorTree::compute_in(&mut DominatorScratch::default(), &cfg, policy);
+///     let graph = control_dependence_graph(&cfg, &post);
+///     let mut blocks: Vec<_> = graph
+///         .successors(NodeId::from_index(block.index()))
+///         .map(|node| graph[node])
+///         .collect();
+///     blocks.sort_unstable();
+///     (post.cut_roots().to_vec(), blocks)
+/// };
+///
+/// // The cut makes the latch, whose one successor is the head, a controller.
+/// let (cut_roots, controlled) = controlled_by(ExitPolicy::CutLoops, latch);
+/// assert_eq!(cut_roots, [latch]);
+/// assert!(controlled.contains(&head));
+///
+/// // Sink post-dominance reads the loop as one class: nothing inside controls.
+/// let (_, controlled) = controlled_by(ExitPolicy::SinkComponents, latch);
+/// assert!(controlled.is_empty());
+/// let (_, controlled) = controlled_by(ExitPolicy::SinkComponents, head);
+/// assert!(controlled.is_empty());
+/// ```
 ///
 /// Returned nodes are allocated in source dense-index order, so a source node
 /// and its graph node have the same dense index even when the view overrides
@@ -424,5 +474,89 @@ mod tests {
 
         assert_eq!(graph.node_bound(), cfg.block_bound());
         assert_eq!(graph.edge_count(), 0);
+    }
+
+    /// A graph over dense blocks `0..n` (block 0 the entry) from an edge list.
+    fn cfg_of(n: usize, edges: &[(usize, usize)]) -> (Cfg<()>, Vec<BlockId>) {
+        let mut cfg: Cfg<()> = Cfg::new();
+        let mut blocks = vec![cfg.entry()];
+        blocks.extend((1..n).map(|_| cfg.new_block()));
+        for &(from, to) in edges {
+            cfg.add_edge(blocks[from], blocks[to], EdgeKind::Unconditional);
+        }
+        (cfg, blocks)
+    }
+
+    /// The `(controller, dependent)` pairs of the control dependence graph
+    /// built under `policy`, as dense block indices, sorted.
+    fn relation_under(cfg: &Cfg<()>, policy: crate::ExitPolicy) -> Vec<(usize, usize)> {
+        let post =
+            PostDominatorTree::compute_in(&mut crate::DominatorScratch::default(), cfg, policy);
+        let graph = control_dependence_graph(cfg, &post);
+        let mut pairs: Vec<_> = graph
+            .edges()
+            .map(|edge| {
+                (
+                    graph.node(edge.source()).index(),
+                    graph.node(edge.target()).index(),
+                )
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
+    /// The nontermination-sensitive relation of every block, sorted.
+    fn ntscd(cfg: &Cfg<()>, blocks: &[BlockId]) -> Vec<(usize, usize)> {
+        let mut pairs: Vec<_> = blocks
+            .iter()
+            .flat_map(|&dependent| {
+                nontermination_sensitive_controllers(cfg, dependent)
+                    .into_iter()
+                    .map(move |controller| (controller.index(), dependent.index()))
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs
+    }
+
+    #[test]
+    fn the_cut_makes_a_single_successor_latch_control_its_loop() {
+        // Ranganath et al. (TOPLAS 2007), Fig. 1(b): a -> {b, e}, b -> c -> d
+        // -> b, with a = 0, b = 1, c = 2, d = 3, e = 4. The loop b, c, d has
+        // no exit. The paper's control dependence is a -> {b, c, d, e}; the
+        // cut adds the latch d, whose one successor is b, as a controller of
+        // the loop (issue #48). Sink post-dominance and the
+        // nontermination-sensitive relation both give the paper's answer.
+        let (cfg, blocks) = cfg_of(5, &[(0, 1), (0, 4), (1, 2), (2, 3), (3, 1)]);
+        let published = vec![(0, 1), (0, 2), (0, 3), (0, 4)];
+
+        let cut = relation_under(&cfg, crate::ExitPolicy::CutLoops);
+        assert_eq!(
+            cut,
+            [(0, 1), (0, 2), (0, 3), (0, 4), (3, 1), (3, 2), (3, 3)]
+        );
+        assert_eq!(PostDominatorTree::compute(&cfg).cut_roots(), [blocks[3]]);
+        assert_eq!(
+            relation_under(&cfg, crate::ExitPolicy::SinkComponents),
+            published
+        );
+        assert_eq!(ntscd(&cfg, &blocks), published);
+    }
+
+    #[test]
+    fn every_policy_agrees_where_every_block_reaches_an_exit() {
+        // Chalupa et al. (CAV 2021), Fig. 2, with paper node i as block i - 1:
+        // the DAG on which Ranganath's NTSCD algorithm depends on visit order.
+        // The paper's answer is 1 -> 2, 1 -> 5, 2 -> 3, 2 -> 4.
+        let (cfg, blocks) = cfg_of(6, &[(0, 1), (0, 5), (1, 2), (1, 3), (2, 4), (3, 4), (4, 5)]);
+        let published = vec![(0, 1), (0, 4), (1, 2), (1, 3)];
+
+        assert_eq!(relation_under(&cfg, crate::ExitPolicy::CutLoops), published);
+        assert_eq!(
+            relation_under(&cfg, crate::ExitPolicy::SinkComponents),
+            published
+        );
+        assert_eq!(ntscd(&cfg, &blocks), published);
     }
 }
