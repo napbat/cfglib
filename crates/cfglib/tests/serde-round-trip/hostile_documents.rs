@@ -6,7 +6,7 @@
 
 use cfglib::{
     BasicBlock, Cfg, Edge, ExceptionFlow, Graph, HandlerMetadata, HornClauses, KeyedGraph,
-    NodeOrder, Region, ScopeGraph, StackGraph, StackPartialPathDatabase,
+    NodeOrder, Region, ScopeGraph,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -57,8 +57,6 @@ fn every_document_type_rejects_text_that_is_not_one_of_its_values() {
     assert_rejects_garbage::<Store>("Graph");
     assert_rejects_garbage::<KeyedGraph<String, String, u32>>("KeyedGraph");
     assert_rejects_garbage::<ScopeGraph<String, String, String, String, String>>("ScopeGraph");
-    assert_rejects_garbage::<StackGraph<String, String, String, String>>("StackGraph");
-    assert_rejects_garbage::<StackPartialPathDatabase>("StackPartialPathDatabase");
     assert_rejects_garbage::<HornClauses>("HornClauses");
     assert_rejects_garbage::<ExceptionFlow<String>>("ExceptionFlow");
 }

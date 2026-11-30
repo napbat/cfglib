@@ -235,7 +235,6 @@ fn first_resolution_reports_what_general_search_does_under_every_bound() {
             let config = PathSearchConfig {
                 max_path_length,
                 max_path_count,
-                ..PathSearchConfig::default()
             };
             let first = ScopeFirstResolution::try_compute(&graph, input, &STOP, config)
                 .expect("a chain is linear");

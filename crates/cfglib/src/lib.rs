@@ -31,11 +31,6 @@
 //! [`graph::scope::ScopeEnvironmentQuery`] is the path-free form whose
 //! per-scope environments a [`ScopeEnvironmentCache`] computes once and
 //! shares across references.
-//! [`graph::stack::StackGraph`] provides the complementary file-incremental
-//! model with the standard root, scope, symbol push/pop, scoped-symbol,
-//! drop-scopes, and jump-to-scope nodes. It supports concrete direct paths,
-//! edge-precedence shadowing, serializable per-file partial-path databases, and
-//! query-time stitching across independently built file partitions.
 //! [`Cfg<I, E>`] adds basic-block, control-flow, and caller-owned edge metadata
 //! when the graph really is a program CFG, and every
 //! instruction-adjacent axis — variables, constants, operators, effects,
@@ -340,13 +335,6 @@ pub use graph::scope::{
 pub use graph::search::{
     DfsEvent, PathSearchConfig, PathSearchStats, SearchConfig, SearchOrder, SearchScratch, Visit,
     VisitedPolicy, depth_first_events, search, search_in,
-};
-pub use graph::stack::{
-    StackEdge, StackEdgeId, StackEdgeTag, StackFileId, StackGraph, StackGraphError,
-    StackLinearResolutionError, StackNode, StackNodeId, StackNodeKind, StackNodeTag,
-    StackPartialPath, StackPartialPathDatabase, StackPartialPathId, StackPartialPathSet,
-    StackPartialPathStats, StackPath, StackPathError, StackPathStep, StackResolution,
-    StackResolutionIndex, StackScopedSymbol, StackSearchStats,
 };
 pub use graph::store::{
     AdjacentEdges, EdgeRecord, Graph, Id, IdTag, NodeId, NodeOrder, NodeTag, Renumbering,

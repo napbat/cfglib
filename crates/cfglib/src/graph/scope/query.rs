@@ -2,14 +2,12 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeSet, VecDeque};
 use core::cmp::Ordering;
 use smallvec::SmallVec;
 
 use crate::graph::edge_view::{EdgeRef, EdgeView};
-use crate::graph::search::{
-    PathBudget, PathFrontier, PathSearchConfig, PathSearchStats, SearchOrder, retain_unshadowed,
-};
+use crate::graph::search::{PathBudget, PathSearchConfig, PathSearchStats, retain_unshadowed};
 use crate::graph::view::assert_in_bound;
 
 use super::index::ScopeReads;
@@ -408,9 +406,7 @@ impl ScopeResolution {
     /// Search enumerates cycle-free paths in breadth-first order and preserves
     /// edge insertion order within each prefix. Every matching path is first
     /// recorded as reachable; the label and data orders then remove candidates
-    /// shadowed by a more-specific path. The search is breadth-first by
-    /// contract and keeps every candidate, so it reads neither `config.order`
-    /// nor `config.max_complete_path_count`.
+    /// shadowed by a more-specific path.
     ///
     /// # Panics
     ///
@@ -449,11 +445,11 @@ impl ScopeResolution {
         // The seed is expanded without touching the frontier, so a query that
         // never branches allocates no queue.
         let mut seed = Some(initial);
-        let mut frontier = PathFrontier::new(SearchOrder::BreadthFirst);
+        let mut frontier = VecDeque::new();
         let mut budget = PathBudget::new(&config);
         let mut candidates: SmallVec<[ScopeResolutionCandidate; 1]> = SmallVec::new();
 
-        while let Some(work) = seed.take().or_else(|| frontier.pop()) {
+        while let Some(work) = seed.take().or_else(|| frontier.pop_front()) {
             if !budget.admit_expansion() {
                 break;
             }
@@ -491,7 +487,7 @@ impl ScopeResolution {
                 if !budget.admit_length(work.path.hop_count() + 1) {
                     continue;
                 }
-                frontier.push(Work {
+                frontier.push_back(Work {
                     path: work.path.extended(edge_id, edge.target()),
                     state: next_state,
                 });

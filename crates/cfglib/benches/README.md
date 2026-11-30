@@ -89,12 +89,7 @@ thousand references in a hundred nested blocks with an import each, and
 `compute` with the cached index on stacked inheritance diamonds, times `update`
 after one new datum in a leaf scope of the blocks, and times single queries:
 the first-datum walk up the parents, and ephemeral queries of a kept
-environment cache.
-
-`api_cases/stack.rs` times the linear stack index on a chain with a dead end
-at every hop, and direct search, partial-path extraction, and stitching on a
-client and a library file that meet at the root. The cases of both files time
-methods and name no facade function.
+environment cache. Its cases time methods and name no facade function.
 
 ## CPU timing
 

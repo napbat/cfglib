@@ -116,9 +116,6 @@ impl ScopeFirstResolution {
     /// Resolves `input`, a stored reference or an ephemeral query, to the
     /// first datum that `query` accepts.
     ///
-    /// The walk follows one path, so it reads neither `config.order` nor
-    /// `config.max_complete_path_count`.
-    ///
     /// # Errors
     ///
     /// Returns [`ScopeFirstResolutionError`] when a prefix accepts more than
