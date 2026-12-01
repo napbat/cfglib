@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use cfglib::{BlockId, ControlNode, EdgeKind, GotoReason};
+use cfglib::{BlockId, ControlNode, EdgeKind};
 
 use crate::builders::{Flow, pseudocode};
 use crate::implied_flow::{implied_flow, normal_edges};
@@ -230,8 +230,10 @@ fn arms_that_return_have_no_merge_and_end_where_they_return() {
 }
 
 #[test]
-fn fallthrough_between_cases_is_a_reported_goto_to_the_next_arm() {
+fn fallthrough_between_cases_breaks_out_to_the_next_arm() {
     // case 0: a();  /* falls through */  case 1: b(); break;  default: d()
+    // The second arm is entered by the dispatch and by the first arm, so it
+    // follows the switch in a labeled block that both break out of.
     let mut flow = Flow::starting_with("switch k");
     let dispatch = flow.entry();
     let first = flow.stmt("a()");
@@ -248,24 +250,18 @@ fn fallthrough_between_cases_is_a_reported_goto_to_the_next_arm() {
     let tree = structure_and_check(&flow.cfg);
     let report = tree.report();
 
-    assert!(!report.is_fully_structured());
-    assert_eq!(report.gotos.len(), 1, "{report:?}");
-    assert_eq!(report.gotos[0].target, second);
-    assert_eq!(report.gotos[0].reason, GotoReason::RevisitedTarget);
-    assert_eq!(goto_targets_in_tree(&tree), [second]);
-    assert_eq!(label_blocks_in_tree(&tree), [second]);
-    assert_eq!(report.unresolved_labels, []);
+    assert!(report.is_fully_structured(), "{report:?}");
+    assert_eq!(goto_targets_in_tree(&tree), []);
+    assert_eq!(label_blocks_in_tree(&tree), []);
 
-    // The goto carries exactly the one edge the structure cannot express.
+    // The shape of the tree carries every edge of the graph.
     let implied = implied_flow(
         &tree,
         |block| flow.cfg.outgoing(block).next().is_none(),
         BTreeSet::new(),
     );
-    assert_eq!(implied.through_gotos, BTreeSet::from([(first, second)]));
-    let mut structural_edges = normal_edges(&flow.cfg);
-    structural_edges.remove(&(first, second));
-    assert_eq!(implied.structural, structural_edges);
+    assert_eq!(implied.through_gotos, BTreeSet::new());
+    assert_eq!(implied.structural, normal_edges(&flow.cfg));
 }
 
 #[test]

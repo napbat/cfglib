@@ -260,10 +260,11 @@ fn nested_tries_at_one_anchor(depth: usize) -> Cfg<DfInst> {
     cfg
 }
 
-/// A switch with one `goto` arm per level of `if (c0) { if (c1) { ... } }`:
-/// the arm for level `i` jumps to the test `ci`, which the nesting also
-/// reaches, so each test is emitted under its own label.
-fn nested_goto_labels(depth: usize) -> Cfg<DfInst> {
+/// A switch with one jumping arm per level of `if (c0) { if (c1) { ... } }`:
+/// the arm for level `i` jumps to the test `ci`, which the level above also
+/// reaches, so each test is a merge node that follows the switch after a
+/// labeled block of its own, each nested in the next.
+fn nested_labeled_blocks(depth: usize) -> Cfg<DfInst> {
     let mut cfg = Cfg::new();
     let dispatch = cfg.entry();
     fill(&mut cfg, dispatch);
@@ -556,15 +557,15 @@ fn deeply_nested_tries_at_one_anchor_structure_on_a_small_stack() {
 }
 
 #[test]
-fn deeply_nested_goto_labels_structure_on_a_small_stack() {
+fn deeply_nested_labeled_blocks_structure_on_a_small_stack() {
     on_small_stack(|| {
-        let cfg = nested_goto_labels(LINEAR_DEPTH);
+        let cfg = nested_labeled_blocks(LINEAR_DEPTH);
         let (tree, census) = structure_and_read(&cfg);
         let report = tree.report();
-        assert!(report.unresolved_labels.is_empty(), "{report:?}");
-        let labels = count_nodes(&tree, |node| matches!(node, ControlNode::Label { .. }));
-        assert_eq!(labels, LINEAR_DEPTH);
+        assert!(report.is_fully_structured(), "{:?}", report.gotos.first());
+        let labeled = count_nodes(&tree, |node| matches!(node, ControlNode::Labeled { .. }));
+        assert!(labeled > LINEAR_DEPTH, "{labeled}");
         assert!(census.deepest > LINEAR_DEPTH);
-        print_shape(nested_goto_labels);
+        print_shape(nested_labeled_blocks);
     });
 }

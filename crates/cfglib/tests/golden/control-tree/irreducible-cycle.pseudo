@@ -1,12 +1,17 @@
-if (start) {
-    .bb1:
-        if (A) {
-            .bb2:
-                if (B) {
-                    goto .bb1;
+.bb3: {
+    .bb2: {
+        if (start) {
+            .bb1:
+                if (A) {
+                    break .bb2;
                 }
+        } else {
+            break .bb2;
         }
-} else {
-    goto .bb2;
+        break .bb3;
+    }
+    if (B) {
+        goto .bb1;
+    }
 }
 return

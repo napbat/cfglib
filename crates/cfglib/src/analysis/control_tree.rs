@@ -30,9 +30,15 @@
 //! lists exactly which transfers fell back to a `Goto` ([`GotoDiagnostic`],
 //! [`GotoReason`]), which blocks only the completeness sweep reached, which
 //! exception regions stayed ordinary flow, and which goto labels found no
-//! anchor. No owned code is dropped: the tree holds the blocks the entry
-//! reaches and the blocks a handler owns, a dead catch pad among them. A
-//! protected block the entry cannot reach is dead code and is dropped.
+//! anchor. A reducible graph without exception regions whose blocks branch by
+//! a true/false pair or by switch cases has no goto: what remains are second
+//! entries into irreducible loops, transfers that leave the bound of a `try`,
+//! a handler, or a loop, and jumps back into emitted code from code that only
+//! the completeness sweep reaches, such as the later successors of a block
+//! that leaves by several edges without a branch. No owned code is dropped: the
+//! tree holds the blocks the entry reaches and the blocks a handler owns, a
+//! dead catch pad among them. A protected block the entry cannot reach is
+//! dead code and is dropped.
 //!
 //! # Variants
 //!
@@ -42,19 +48,22 @@
 //!
 //! # Decomposition
 //!
-//! [`SplDecomposition::compute`] turns a tree without gotos, labels, `try`
-//! regions, multi-level jumps and early returns into a [`SplDecomposition`]:
-//! the parse tree of the graph's blocks under the grammar of structured
-//! goto-free programs, for dynamic programs that run over it, with a
-//! [`PathDecomposition`] of bounded width.
+//! [`SplDecomposition::compute`] turns a tree without gotos, labels, labeled
+//! blocks, `try` regions, multi-level jumps and early returns into a
+//! [`SplDecomposition`]: the parse tree of the graph's blocks under the
+//! grammar of structured goto-free programs, for dynamic programs that run
+//! over it, with a [`PathDecomposition`] of bounded width.
 //!
 //! # Merge points
 //!
 //! A branch or switch rejoins at the immediate post-dominator of its block. A
 //! region that no path leaves has no exit, so the post-dominator tree cuts it
-//! and a branch with an arm that never exits has no merge point; see
-//! [`ControlTree::compute`] for what that means for the shape of
-//! the tree.
+//! and a branch with an arm that never exits has no merge point. Any other
+//! block that two or more arms reach is a merge node: it follows the
+//! construct of its immediate dominator after a [`ControlNode::Labeled`]
+//! block, and the arms `break` out of that block to reach it (Ramsey, "Beyond
+//! Relooper", ICFP 2022). See [`ControlTree::compute`] for what that means
+//! for the shape of the tree.
 //!
 //! # Examples
 //!

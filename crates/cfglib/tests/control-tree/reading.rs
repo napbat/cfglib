@@ -43,6 +43,7 @@ pub fn kind_name(node: &ControlNode) -> &'static str {
         ControlNode::Continue { .. } => "continue",
         ControlNode::Return(_) => "return",
         ControlNode::Label { .. } => "label",
+        ControlNode::Labeled { .. } => "labeled",
         ControlNode::Goto { .. } => "goto",
         ControlNode::TryCatch { .. } => "try",
     }

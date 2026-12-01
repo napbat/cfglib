@@ -3,11 +3,12 @@
 //! Structuring nests as deeply as the input does, one construct inside
 //! another, and the input is untrusted, so the nesting must not use the call
 //! stack. Each construct is a [`Frame`]: the walk of a region, a conditional,
-//! a switch and its arms, a loop, a `try` and its handlers. A frame holds
-//! what its function would have kept in locals. [`Structurer::step`] runs a
-//! frame until it needs a nested construct, and answers [`Next::Call`] with
-//! the frame for it; [`Structurer::run_frame`] keeps the frames in a vector
-//! and resumes the one below with the [`Returned`] value of the one that
+//! a switch and its arms, a loop, a `try` and its handlers, and the placement
+//! of the merge nodes the block of a construct dominates. A frame holds what
+//! its function would have kept in locals. [`Structurer::step`] runs a frame
+//! until it needs a nested construct, and answers [`Next::Call`] with the
+//! frame for it; [`Structurer::run_frame`] keeps the frames in a vector and
+//! resumes the one below with the [`Returned`] value of the one that
 //! finished. Each step stores into the arena in the order of its layout (a
 //! node's children before the node), whatever the order of the frames.
 
@@ -20,6 +21,7 @@ use super::Structurer;
 use super::bound::Bound;
 use super::branches::{Conditional, Switch, SwitchArm};
 use super::loops::{HeaderBody, LoopBuild};
+use super::placement::Placement;
 use super::try_catch::{HandlerArms, Handlers, TryBuild};
 use super::walk::RegionWalk;
 use crate::block::BlockId;
@@ -34,6 +36,7 @@ pub(super) enum Frame<'cfg> {
     HeaderBody(HeaderBody),
     Try(Box<TryBuild<'cfg>>),
     Handlers(Box<Handlers<'cfg>>),
+    Placement(Box<Placement<'cfg>>),
 }
 
 /// What a finished frame hands to the frame that called it.
@@ -45,6 +48,12 @@ pub(super) enum Returned {
     /// A construct and the block the walk goes on at after it.
     Construct {
         node: ControlNode,
+        next: Option<BlockId>,
+    },
+    /// The statements of a construct and of the merge nodes placed after it,
+    /// and the block the walk goes on at after them.
+    Placed {
+        nodes: Vec<ControlNode>,
         next: Option<BlockId>,
     },
     /// The arms of a `try`'s handlers.
@@ -63,6 +72,25 @@ impl Returned {
         match self {
             Self::Construct { node, next } => (node, next),
             _ => unreachable!("a construct returns its node and where the walk goes on"),
+        }
+    }
+
+    /// Append the statements of a construct to `nodes`, and return the block
+    /// the walk goes on at after them.
+    pub(super) fn append_to(self, nodes: &mut Vec<ControlNode>) -> Option<BlockId> {
+        match self {
+            Self::Construct { node, next } => {
+                nodes.push(node);
+                next
+            }
+            Self::Placed {
+                nodes: placed,
+                next,
+            } => {
+                nodes.extend(placed);
+                next
+            }
+            _ => unreachable!("a construct returns its statements and where the walk goes on"),
         }
     }
 
@@ -121,6 +149,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             Frame::HeaderBody(body) => self.step_header_body(body, returned),
             Frame::Try(build) => self.step_try(build, returned),
             Frame::Handlers(handlers) => self.step_handlers(handlers, returned),
+            Frame::Placement(placement) => self.step_placement(placement, returned),
         }
     }
 }

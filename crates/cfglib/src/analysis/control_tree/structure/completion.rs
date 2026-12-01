@@ -28,11 +28,12 @@ impl Completion {
     /// The answer is conservative. A `goto` does not count: its label may sit
     /// later in the same construct (a pad's code that another arm of the same
     /// handler jumps to), and control then runs on to the end of it. A loop,
-    /// which may run on or be left through a `break` of its own, and a node
-    /// with a body that is empty or ends in plain code, can complete. So can
-    /// a try: a handler body may end in dead code of its extent after the
-    /// flow the handler really has, so only the walk that builds the try can
-    /// say how its handlers end.
+    /// which may run on or be left through a `break` of its own, a labeled
+    /// block, which exists because a `break` leaves it, and a node with a
+    /// body that is empty or ends in plain code, can complete. So can a try:
+    /// a handler body may end in dead code of its extent after the flow the
+    /// handler really has, so only the walk that builds the try can say how
+    /// its handlers end.
     pub(super) fn never_completes(&mut self, tables: &Tables, node: ControlNode) -> bool {
         while self.never.len() < tables.node_count() {
             let stored = *tables.node(ControlNodeId::from_index(self.never.len()));
@@ -75,6 +76,7 @@ impl Completion {
             }
             ControlNode::Block(_)
             | ControlNode::Goto { .. }
+            | ControlNode::Labeled { .. }
             | ControlNode::Loop { .. }
             | ControlNode::TryCatch { .. } => false,
         }

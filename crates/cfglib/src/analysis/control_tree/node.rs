@@ -326,13 +326,19 @@ pub enum ControlNode {
         default_edge: Option<EdgeId>,
     },
 
-    /// Break out of an enclosing loop. A `switch` is not a break target: the
-    /// structurer ends a case arm at the switch's merge, so a `break` always
-    /// leaves a loop, even from inside a case.
+    /// Break out of an enclosing loop or [`ControlNode::Labeled`] block. A
+    /// `switch` is not a break target: the structurer ends a case arm at the
+    /// switch's merge, so a `break` leaves a loop or a labeled block, even
+    /// from inside a case.
     Break {
-        /// The header of the enclosing loop being broken, for a multi-level
-        /// break; `None` breaks the innermost loop. The loop is wrapped in a
-        /// [`ControlNode::Label`] for the same block.
+        /// The construct being left. `None` breaks the innermost loop.
+        /// `Some(block)` names the innermost enclosing loop whose header is
+        /// `block`, a multi-level break, with the loop wrapped in a
+        /// [`ControlNode::Label`] for the same block; or the innermost
+        /// enclosing [`ControlNode::Labeled`] block whose `exit` is `block`,
+        /// where control goes on at the code of `block` after it. A labeled
+        /// block that ends at a block never holds the loop that block heads,
+        /// nor the reverse, so the name is never ambiguous.
         label: Option<BlockId>,
     },
 
@@ -348,7 +354,13 @@ pub enum ControlNode {
     /// including the return itself.
     Return(BlockSpan),
 
-    /// A label target (used for irreducible control flow and labeled loops).
+    /// The label of a block: the target of a [`ControlNode::Goto`], or of a
+    /// multi-level `break` or `continue` of a loop.
+    ///
+    /// A goto label wraps the node that runs its block, and the goto
+    /// transfers to the start of that node. A loop label wraps exactly the
+    /// loop whose header it names. A merge node that forward transfers reach
+    /// from several arms has a [`ControlNode::Labeled`] block instead.
     Label {
         /// The block the label names.
         block: BlockId,
@@ -356,7 +368,81 @@ pub enum ControlNode {
         body: ControlBody,
     },
 
-    /// An unconditional goto (used for irreducible control flow).
+    /// A labeled block (`exit: { ... }`): its body runs, and a
+    /// [`ControlNode::Break`] whose label is `exit` leaves it from anywhere
+    /// inside, as running off the end of the body does. Either way control
+    /// goes on after the block, where the enclosing body holds the code of
+    /// `exit`.
+    ///
+    /// `exit` is a merge node: forward edges from two or more blocks enter
+    /// it. It follows a labeled block in the body of the construct of its
+    /// immediate dominator, in reverse postorder (Ramsey, "Beyond Relooper",
+    /// ICFP 2022). The structurer leaves out a labeled block that no `break`
+    /// names. This mirrors HLIL's
+    /// [`StmtShape::Labeled`](crate::ir::hlil::StmtShape::Labeled) group
+    /// that a `break` leaves.
+    ///
+    /// The same block can also carry a [`ControlNode::Label`]: a loop it
+    /// heads may be the target of a multi-level jump, and a second entry into
+    /// an irreducible loop may be a goto to it. A consumer that names labels
+    /// after blocks gives the two kinds distinct names.
+    Labeled {
+        /// The block whose code follows the labeled block, and the label the
+        /// breaks that leave it name.
+        exit: BlockId,
+        /// The statements of the labeled block.
+        body: ControlBody,
+    },
+
+    /// An unconditional transfer to the [`ControlNode::Label`] of `target`.
+    ///
+    /// A transfer has no structured form in three cases. One enters an
+    /// irreducible loop at a block other than the one the walk entered it at,
+    /// which reaches code already emitted
+    /// ([`GotoReason::RevisitedTarget`](super::GotoReason::RevisitedTarget)).
+    /// One leaves the bound of a `try` body, a handler, or a loop for code the
+    /// construct may not hold
+    /// ([`GotoReason::BoundaryEscape`](super::GotoReason::BoundaryEscape)).
+    /// And code that only the completeness sweep reaches, such as the later
+    /// successors of a block that leaves by several edges without a branch,
+    /// jumps back into emitted code (`RevisitedTarget` again). Every other
+    /// forward transfer is code in place or a `break` to a
+    /// [`ControlNode::Labeled`] block, and every back edge is a `continue`, so
+    /// the tree of a reducible graph without exception regions whose blocks
+    /// branch by a true/false pair or by switch cases has no goto. The
+    /// [`StructuringReport`](super::StructuringReport) lists each goto with
+    /// its reason.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cfglib::{Cfg, ControlNode, ControlTree, EdgeKind, GotoReason};
+    ///
+    /// // A loop with two entries: the entry branches to `a` and to `b`, and
+    /// // each of them leads to the other. No order of the two avoids a goto.
+    /// let mut cfg = Cfg::<&str>::new();
+    /// let a = cfg.new_block();
+    /// let b = cfg.new_block();
+    /// let exit = cfg.new_block();
+    /// cfg.block_mut(cfg.entry()).push("test");
+    /// cfg.block_mut(a).push("a");
+    /// cfg.block_mut(b).push("b");
+    /// cfg.block_mut(exit).push("done");
+    /// cfg.add_edge(cfg.entry(), a, EdgeKind::ConditionalTrue);
+    /// cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
+    /// cfg.add_edge(a, b, EdgeKind::Jump);
+    /// cfg.add_edge(b, a, EdgeKind::ConditionalTrue);
+    /// cfg.add_edge(b, exit, EdgeKind::ConditionalFalse);
+    ///
+    /// let tree = ControlTree::compute(&cfg);
+    /// let gotos = &tree.report().gotos;
+    /// assert_eq!(gotos.len(), 1);
+    /// assert_eq!(gotos[0].reason, GotoReason::RevisitedTarget);
+    /// assert!(tree.preorder().any(|id| matches!(
+    ///     tree.node(id),
+    ///     ControlNode::Goto { target } if *target == gotos[0].target
+    /// )));
+    /// ```
     Goto {
         /// The block whose [`ControlNode::Label`] the goto transfers to.
         target: BlockId,

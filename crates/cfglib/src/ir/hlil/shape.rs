@@ -162,6 +162,8 @@ pub enum StmtShape<'a, D: Dialect, S, E> {
 
     /// Breaks out of the innermost enclosing loop or switch, or out of the
     /// enclosing [`Labeled`](Self::Labeled) statement that `label` names.
+    /// That statement need not be a loop: a break out of a labeled block goes
+    /// on after the block, where code that several arms reach follows it.
     Break {
         /// The named enclosing statement. `None` breaks the innermost loop or
         /// switch.
@@ -187,7 +189,9 @@ pub enum StmtShape<'a, D: Dialect, S, E> {
     ///
     /// A group whose body is exactly one loop statement labels that loop.
     /// Every other group labels a block, which a `break` or `goto` can
-    /// target but a `continue` cannot.
+    /// target but a `continue` cannot. A block that a `break` leaves is the
+    /// form of a merge: the statements after the group are the code that the
+    /// arms inside it reach, so each arm breaks out instead of jumping.
     Labeled {
         /// The unique label name.
         label: &'a str,
@@ -196,8 +200,15 @@ pub enum StmtShape<'a, D: Dialect, S, E> {
     },
 
     /// An unconditional transfer to the [`Labeled`](Self::Labeled) statement
-    /// with the matching name: the structured residue of irreducible control
-    /// flow.
+    /// with the matching name.
+    ///
+    /// A structurer that places each merge after a labeled block, as
+    /// [`ControlTree`](crate::ControlTree) does, needs a goto only for a
+    /// second entry into an irreducible loop, for a transfer that leaves a
+    /// `try` body, a handler, or a loop for code the construct may not hold,
+    /// and for code reached only beside a block that leaves by several edges
+    /// without a branch. A reducible function without exception regions whose
+    /// blocks branch by a true/false pair or by switch cases needs none.
     Goto {
         /// The target label name.
         label: &'a str,

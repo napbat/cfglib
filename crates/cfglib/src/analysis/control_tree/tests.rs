@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use super::{
     BlockSpan, CatchHandler, ControlBody, ControlNode, ControlNodeId, ControlRun, ControlTree,
-    GotoReason, LoopKind, StructuringReport,
+    LoopKind, StructuringReport,
 };
 use crate::block::BlockId;
 use crate::builder::CfgBuilder;
@@ -22,6 +22,7 @@ use crate::flow::{Flow, FlowEffect};
 use crate::test_util::{MockInst, ff};
 
 mod arms_beside_an_exit;
+mod corpus_shapes;
 mod dead_code;
 mod dead_handlers;
 mod dead_loops;
@@ -29,10 +30,12 @@ mod diverging_arms;
 mod exhaustive;
 mod exit_free;
 mod invariants;
+mod literature_shapes;
 mod loop_body_merges;
 mod lost_transfers;
 mod many_blocks;
 mod non_compact;
+mod reducible;
 mod regions;
 mod rejoining_arms;
 mod semantics;
@@ -85,13 +88,6 @@ fn body_contains_block(tree: &ControlTree, body: ControlBody, block: BlockId) ->
     body_subtree(tree, body)
         .into_iter()
         .any(|id| leaf_block(tree.node(id)) == Some(block))
-}
-
-fn has_goto_to(tree: &ControlTree, block: BlockId) -> bool {
-    has_node_kind(
-        tree,
-        |node| matches!(node, ControlNode::Goto { target } if *target == block),
-    )
 }
 
 /// The first try region of the tree, in preorder.
@@ -772,11 +768,11 @@ fn lift_jump_edge_into_an_owned_target_continues_inline() {
 }
 
 #[test]
-fn lift_jump_edge_produces_goto_and_reports_it() {
+fn lift_jump_into_a_claimed_target_enters_its_try() {
     let mut cfg: Cfg<MockInst> = Cfg::new();
-    // entry(0) --Jump--> target(1), but an exception region claims the
-    // target: region-claimed code never inlines across a jump, so the
-    // transfer stays explicit.
+    // entry(0) --Jump--> target(1), and an exception region protects the
+    // target. A jump is flow like a fallthrough: it enters the region at its
+    // anchor, so the region is a try in place, not a goto to swept code.
     let target = cfg.new_block();
     let pad = cfg.new_block();
     cfg.block_mut(cfg.entry())
@@ -800,15 +796,12 @@ fn lift_jump_edge_produces_goto_and_reports_it() {
     let tree = ControlTree::compute(&cfg);
     let report = tree.report();
     assert!(
-        has_node_kind(&tree, |n| matches!(n, ControlNode::Goto { .. })),
-        "should contain Goto node: {tree:?}"
+        has_node_kind(&tree, |n| matches!(n, ControlNode::TryCatch { .. })),
+        "should contain the try: {tree:?}"
     );
     let pseudo = pseudocode(&cfg, &tree);
-    assert!(pseudo.contains("goto"), "{pseudo}");
-    assert_eq!(report.gotos.len(), 1, "{report:?}");
-    assert_eq!(report.gotos[0].target, target);
-    assert_eq!(report.gotos[0].reason, GotoReason::ExplicitJump);
-    assert!(!report.is_fully_structured());
+    assert!(!pseudo.contains("goto"), "{pseudo}");
+    assert!(report.is_fully_structured(), "{report:?}");
 }
 
 #[test]
@@ -847,11 +840,13 @@ fn lift_jump_to_the_merge_converges_silently() {
 }
 
 #[test]
-fn lift_jump_target_gets_label() {
+fn lift_jump_into_a_sibling_arm_breaks_out_of_a_labeled_block() {
     // The jump crosses into a sibling arm's interior, short of the merge
-    // that both tails reach, so it stays an explicit labeled goto. (When
-    // both tails return instead, the arms rejoin at the jump target beside
-    // the arm that returns: `arms_beside_an_exit`.)
+    // that both tails reach. The target is a merge node of the entry, so it
+    // follows a labeled block that the jump and the sibling arm break out
+    // of, and no goto is left. (When both tails return instead, the arms
+    // rejoin at the jump target beside the arm that returns:
+    // `arms_beside_an_exit`.)
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let jumper = cfg.new_block(); // 1
     let normal = cfg.new_block(); // 2
@@ -877,16 +872,35 @@ fn lift_jump_target_gets_label() {
 
     let tree = ControlTree::compute(&cfg);
     let report = tree.report();
+    assert!(report.is_fully_structured(), "{report:?}");
     assert!(
         has_node_kind(&tree, |n| matches!(
             n,
-            ControlNode::Label { block, .. } if *block == target
+            ControlNode::Labeled { exit, .. } if *exit == target
         )),
-        "should contain Label node: {tree:?}"
+        "should contain the labeled block: {tree:?}"
     );
-    assert!(
-        report.unresolved_labels.is_empty(),
-        "the goto target is anchored: {report:?}"
+    assert_eq!(
+        pseudocode(&cfg, &tree),
+        "\
+.bb5: {
+    .bb3: {
+        if (entry) {
+            jumper
+            break .bb3;
+        } else {
+            if (normal) {
+                break .bb3;
+            } else {
+                other
+            }
+        }
+        break .bb5;
+    }
+    dst
+}
+end
+"
     );
 }
 

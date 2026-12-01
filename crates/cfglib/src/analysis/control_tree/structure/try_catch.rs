@@ -363,8 +363,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         match core::mem::replace(&mut build.awaiting, TryWait::Nothing) {
             TryWait::Nothing => self.start_try_body(build),
             TryWait::Inner | TryWait::Anchor => {
-                let (node, next) = returned.into_construct();
-                build.try_nodes.push(node);
+                let next = returned.append_to(&mut build.try_nodes);
                 self.continue_try_body(build, next)
             }
             TryWait::Walk => {

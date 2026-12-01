@@ -7,16 +7,24 @@ use crate::block::BlockId;
 use crate::region::RegionId;
 
 /// Why one [`ControlNode::Goto`](super::ControlNode::Goto) was emitted.
+///
+/// A forward transfer to code that two or more arms reach is a `break` out
+/// of a [`ControlNode::Labeled`](super::ControlNode::Labeled) block, and a
+/// back edge is a `continue`, so the tree of a reducible graph without
+/// exception regions has no goto for either reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GotoReason {
-    /// The graph carries an explicit [`EdgeKind::Jump`](crate::EdgeKind)
-    /// that no loop context could absorb as a break or continue.
-    ExplicitJump,
     /// A transfer left the enclosing structural bound (a try body, a
-    /// declared handler extent, or a natural-loop body).
+    /// declared handler extent, or a natural-loop body) for code the
+    /// construct may not hold: code another region names, or code outside a
+    /// loop that more than the loop reaches and that no enclosing labeled
+    /// block or loop places.
     BoundaryEscape,
-    /// A transfer re-entered a block the structured walk already emitted
-    /// (shared tails, irreducible entries).
+    /// A transfer re-entered a block the structured walk already emitted: an
+    /// entry into an irreducible loop at a block the walk did not enter it
+    /// at, or a jump back from code that only the completeness sweep reaches,
+    /// such as the later successors of a block that leaves by several edges
+    /// without a branch (a frontend's implicit early exit).
     RevisitedTarget,
 }
 
@@ -35,7 +43,9 @@ pub struct GotoDiagnostic {
 /// that computed it, read with [`ControlTree::report`](super::ControlTree::report).
 /// Consumers use it to decide between structured emission and a
 /// lower-level fallback per construct — and to attach precise diagnostics —
-/// instead of inferring fidelity from the shape of the returned tree.
+/// instead of inferring fidelity from the shape of the returned tree. A
+/// labeled block and the breaks that leave it are structured flow, which the
+/// report does not list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StructuringReport {
     /// Every emitted goto in emission order.

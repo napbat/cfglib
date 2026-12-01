@@ -239,6 +239,85 @@ fn assert_display_follows_walk<I, E>(cfg: &Cfg<I, E>, tree: &ControlTree, contex
     );
 }
 
+/// What a node opens for the transfers inside it.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// A loop with this header.
+    Loop(BlockId),
+    /// A labeled block that ends at this block.
+    Labeled(BlockId),
+    /// Neither.
+    Other,
+}
+
+/// Checks that every `break` and `continue` leaves something that encloses
+/// it: a `continue` a loop, a `break` a loop or a labeled block, the
+/// innermost one when it names none.
+struct Scopes<'a> {
+    open: Vec<Scope>,
+    context: &'a str,
+}
+
+impl ControlVisitor for Scopes<'_> {
+    fn enter(&mut self, tree: &ControlTree, node: ControlNodeId) -> ControlDescent {
+        let leaves = |label: Option<BlockId>, labeled: bool| {
+            self.open.iter().any(|scope| match (*scope, label) {
+                (Scope::Loop(_), None) => true,
+                (Scope::Loop(header), Some(name)) => header == name,
+                (Scope::Labeled(exit), Some(name)) => labeled && exit == name,
+                _ => false,
+            })
+        };
+        let scope = match *tree.node(node) {
+            ControlNode::Break { label } => {
+                assert!(
+                    leaves(label, true),
+                    "break {label:?} outside what it leaves in {}\n{}",
+                    self.context,
+                    render(tree)
+                );
+                Scope::Other
+            }
+            ControlNode::Continue { label } => {
+                assert!(
+                    leaves(label, false),
+                    "continue {label:?} outside its loop in {}\n{}",
+                    self.context,
+                    render(tree)
+                );
+                Scope::Other
+            }
+            ControlNode::Loop { header, .. } => Scope::Loop(header),
+            ControlNode::Labeled { exit, .. } => Scope::Labeled(exit),
+            _ => Scope::Other,
+        };
+        self.open.push(scope);
+        ControlDescent::Into
+    }
+
+    fn leave(&mut self, _: &ControlTree, _: ControlNodeId) {
+        self.open.pop();
+    }
+}
+
+/// Every transfer leaves something that encloses it (see [`Scopes`]), and
+/// every labeled block holds a statement.
+fn assert_transfers_leave_what_encloses_them(tree: &ControlTree, context: &str) {
+    tree.walk(&mut Scopes {
+        open: Vec::new(),
+        context,
+    });
+    for id in tree.preorder() {
+        if let ControlNode::Labeled { exit, body } = *tree.node(id) {
+            assert!(
+                !body.is_empty(),
+                "empty labeled block of {exit} in {context}\n{}",
+                render(tree)
+            );
+        }
+    }
+}
+
 /// Check the invariants of one graph's tree and report.
 ///
 /// - The arena is a tree (see [`assert_arena_is_a_tree`]).
@@ -250,6 +329,8 @@ fn assert_display_follows_walk<I, E>(cfg: &Cfg<I, E>, tree: &ControlTree, contex
 /// - Every goto target has one label or is reported as a dangling label, never
 ///   both, and no block is labeled twice.
 /// - Every swept block carries its label.
+/// - Every `break` and `continue` leaves a loop or labeled block around it,
+///   and no labeled block is empty.
 /// - The tree executes the instructions in the order the graph does.
 pub(super) fn check<I, E>(
     cfg: &Cfg<I, E>,
@@ -266,6 +347,7 @@ pub(super) fn check<I, E>(
     for block in &report.swept_blocks {
         assert!(labels.contains(block), "swept {block} in {context}");
     }
+    assert_transfers_leave_what_encloses_them(tree, context);
     assert_unstructured_regions_have_no_handler_arm(tree, report, context);
     super::semantics::assert_runs_alike(cfg, tree, report, context);
     super::semantics::assert_raisers_are_covered(cfg, tree, context);

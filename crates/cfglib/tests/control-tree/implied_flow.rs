@@ -10,7 +10,8 @@ use cfglib::{
 /// continuation-passing reading that never consults the structurer: a body
 /// flows into whatever follows it, a branch flows from its condition into both
 /// arms, a loop's body flows back to its continue point, `break` flows to the
-/// loop's follow, and a `goto` flows to its target.
+/// loop's follow or past the labeled block it names, and a `goto` flows to
+/// its target.
 pub struct ImpliedFlow {
     /// Edges the shape of the tree expresses.
     pub structural: BTreeSet<(BlockId, BlockId)>,
@@ -52,6 +53,9 @@ struct Reader<'tree, T> {
     entered: BTreeSet<BlockId>,
     flow: ImpliedFlow,
     loops: Vec<LoopFrame>,
+    /// The enclosing labeled blocks: each exit, and where breaking to it
+    /// flows.
+    labeled: Vec<(BlockId, Entry)>,
 }
 
 impl<T: Fn(BlockId) -> bool> Reader<'_, T> {
@@ -83,6 +87,14 @@ impl<T: Fn(BlockId) -> bool> Reader<'_, T> {
         .expect("a break or continue names an enclosing loop")
     }
 
+    /// Where a `break` that names `label` flows: past the labeled block that
+    /// ends at it, or out of the loop it names.
+    fn break_to(&self, label: Option<BlockId>) -> Entry {
+        label
+            .and_then(|exit| self.labeled.iter().rev().find(|(name, _)| *name == exit))
+            .map_or_else(|| self.frame(label).break_to, |&(_, after)| after)
+    }
+
     fn node(&mut self, id: ControlNodeId, next: Entry) -> Entry {
         let tree = self.tree;
         match *tree.node(id) {
@@ -96,6 +108,12 @@ impl<T: Fn(BlockId) -> bool> Reader<'_, T> {
             }
             ControlNode::Return(span) => Entry::at(span.block()),
             ControlNode::Sequence(body) | ControlNode::Label { body, .. } => self.body(body, next),
+            ControlNode::Labeled { exit, body } => {
+                self.labeled.push((exit, next));
+                let entry = self.body(body, next);
+                self.labeled.pop();
+                entry
+            }
             ControlNode::IfThenElse {
                 condition,
                 then_body,
@@ -131,7 +149,7 @@ impl<T: Fn(BlockId) -> bool> Reader<'_, T> {
                 }
                 Entry::at(dispatch)
             }
-            ControlNode::Break { label } => self.frame(label).break_to,
+            ControlNode::Break { label } => self.break_to(label),
             ControlNode::Continue { label } => self.frame(label).continue_to,
             ControlNode::Goto { target } => Entry {
                 block: Some(target),
@@ -251,6 +269,7 @@ pub fn implied_flow(
             through_gotos: BTreeSet::new(),
         },
         loops: Vec::new(),
+        labeled: Vec::new(),
     };
     reader.node(tree.root(), Entry::NOWHERE);
     reader.flow
