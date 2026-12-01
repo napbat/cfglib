@@ -442,8 +442,36 @@ fn pseudocode_prints_each_loop_shape() {
 
 #[test]
 fn pseudocode_names_labels_and_gotos_by_block() {
+    // A loop with two entries: the entry branches into `a` and into `b`,
+    // and each leads to the other, so the second entry stays a labeled goto.
+    let mut cfg: Cfg<MockInst> = Cfg::new();
+    let a = cfg.new_block();
+    let b = cfg.new_block();
+    let exit = cfg.new_block();
+    cfg.block_mut(cfg.entry()).push(ff("entry"));
+    cfg.block_mut(a).push(ff("a"));
+    cfg.block_mut(b).push(ff("b"));
+    cfg.block_mut(exit).push(ff("exit"));
+    cfg.add_edge(cfg.entry(), a, EdgeKind::ConditionalTrue);
+    cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
+    cfg.add_edge(a, b, EdgeKind::Jump);
+    cfg.add_edge(b, a, EdgeKind::ConditionalTrue);
+    cfg.add_edge(b, exit, EdgeKind::ConditionalFalse);
+
+    let tree = ControlTree::compute(&cfg);
+    let text = pseudocode(&cfg, &tree);
+    let [goto] = tree.report().gotos[..] else {
+        panic!("one goto: {text}");
+    };
+    let target = goto.target;
+    assert!(text.contains(&alloc::format!("goto .{target};")), "{text}");
+    assert!(text.contains(&alloc::format!(".{target}:\n")), "{text}");
+}
+
+#[test]
+fn pseudocode_names_labeled_blocks_and_their_breaks_by_block() {
     // A jump into a sibling arm's interior, short of the merge that both
-    // tails reach, stays an explicit labeled goto.
+    // tails reach, breaks out of the labeled block the target follows.
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let jumper = cfg.new_block();
     let normal = cfg.new_block();
@@ -466,8 +494,9 @@ fn pseudocode_names_labels_and_gotos_by_block() {
 
     let tree = ControlTree::compute(&cfg);
     let text = pseudocode(&cfg, &tree);
-    assert!(text.contains(&alloc::format!("goto .{target};")), "{text}");
-    assert!(text.contains(&alloc::format!(".{target}:\n")), "{text}");
+    assert!(!text.contains("goto"), "{text}");
+    assert!(text.contains(&alloc::format!("break .{target};")), "{text}");
+    assert!(text.contains(&alloc::format!(".{target}: {{\n")), "{text}");
 }
 
 #[test]

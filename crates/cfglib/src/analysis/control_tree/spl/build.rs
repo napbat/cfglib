@@ -106,6 +106,7 @@ fn scan<I, E>(tree: &ControlTree, cfg: &Cfg<I, E>) -> Result<Vec<bool>, SplError
                     return Err(SplError::Label(id));
                 }
             }
+            ControlNode::Labeled { .. } => return Err(SplError::Label(id)),
             ControlNode::Goto { .. } => return Err(SplError::Goto(id)),
             ControlNode::TryCatch { .. } => return Err(SplError::TryCatch(id)),
             ControlNode::Sequence(_) | ControlNode::Break { .. } | ControlNode::Continue { .. } => {
@@ -367,6 +368,7 @@ impl<'a, I, E> Builder<'a, I, E> {
             ControlNode::Loop { header, kind, body } => Opened::Loop(header, kind, body),
             ControlNode::Sequence(_)
             | ControlNode::Label { .. }
+            | ControlNode::Labeled { .. }
             | ControlNode::Goto { .. }
             | ControlNode::TryCatch { .. } => {
                 unreachable!("nested bodies are read by the caller, and the scan rejects the rest")

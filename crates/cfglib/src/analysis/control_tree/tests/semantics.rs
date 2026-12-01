@@ -222,6 +222,8 @@ enum Frame {
     Loop { node: ControlNodeId, entered: bool },
     /// A switch arm, which a plain break does not stop at.
     Arm,
+    /// A labeled block, which a break that names `exit` leaves.
+    Labeled { exit: BlockId },
 }
 
 /// Why a tree run ended.
@@ -337,7 +339,7 @@ impl<I, E> TreeRun<'_, I, E> {
                     *entered = true;
                     self.iterate(node, was_entered)
                 }
-                Frame::Arm => {
+                Frame::Arm | Frame::Labeled { .. } => {
                     self.frames.pop();
                     Ok(Flow::Next)
                 }
@@ -427,18 +429,36 @@ impl<I, E> TreeRun<'_, I, E> {
         Ok(Flow::Next)
     }
 
-    /// The position of the loop frame a break or continue names.
+    /// The position of the loop frame a continue names.
     fn loop_frame(&self, label: Option<BlockId>) -> usize {
         self.frames
             .iter()
-            .rposition(|frame| match (frame, label) {
-                (Frame::Loop { .. }, None) => true,
-                (Frame::Loop { node, .. }, Some(header)) => {
-                    matches!(*self.tree.node(*node), ControlNode::Loop { header: h, .. } if h == header)
-                }
-                _ => false,
+            .rposition(|frame| self.names_loop(frame, label))
+            .expect("a continue sits inside the loop it names")
+    }
+
+    /// The position of the frame a break leaves: the loop it names, or the
+    /// labeled block whose exit it names.
+    fn break_frame(&self, label: Option<BlockId>) -> usize {
+        self.frames
+            .iter()
+            .rposition(|frame| {
+                self.names_loop(frame, label)
+                    || matches!((frame, label), (Frame::Labeled { exit }, Some(name)) if *exit == name)
             })
-            .expect("a break or continue sits inside the loop it names")
+            .expect("a break sits inside the loop or labeled block it names")
+    }
+
+    /// Whether `frame` is the loop that `label` names: the innermost for
+    /// `None`, or the one with that header.
+    fn names_loop(&self, frame: &Frame, label: Option<BlockId>) -> bool {
+        match (frame, label) {
+            (Frame::Loop { .. }, None) => true,
+            (Frame::Loop { node, .. }, Some(header)) => {
+                matches!(*self.tree.node(*node), ControlNode::Loop { header: h, .. } if h == header)
+            }
+            _ => false,
+        }
     }
 
     /// The block a node stands for, looking through the labels around it.
@@ -479,6 +499,10 @@ impl<I, E> TreeRun<'_, I, E> {
             ControlNode::Sequence(body)
             | ControlNode::Label { body, .. }
             | ControlNode::TryCatch { try_body: body, .. } => self.push_body(body),
+            ControlNode::Labeled { exit, body } => {
+                self.frames.push(Frame::Labeled { exit });
+                self.push_body(body);
+            }
             ControlNode::IfThenElse {
                 condition,
                 then_body,
@@ -522,7 +546,7 @@ impl<I, E> TreeRun<'_, I, E> {
                 }
             }
             ControlNode::Break { label } => {
-                let at = self.loop_frame(label);
+                let at = self.break_frame(label);
                 self.frames.truncate(at);
             }
             ControlNode::Continue { label } => {
@@ -598,6 +622,7 @@ impl<I, E> TreeRun<'_, I, E> {
                         entered: true,
                     }),
                     ControlNode::Switch { .. } => frames.push(Frame::Arm),
+                    ControlNode::Labeled { exit, .. } => frames.push(Frame::Labeled { exit }),
                     _ => {}
                 }
                 if self.locate(self.tree.body(body), wanted, frames) {

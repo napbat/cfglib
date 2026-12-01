@@ -1,5 +1,5 @@
 //! Switch arms that transfer control: out of the enclosing loop, or into a
-//! sibling arm that a goto label has to wrap.
+//! sibling arm that follows the switch in a labeled block.
 
 use super::{has_node_kind, pseudocode};
 use crate::cfg::Cfg;
@@ -54,7 +54,8 @@ fn case_arm_that_leaves_the_loop_is_a_break_like_the_same_arm_of_an_if() {
 }
 
 /// A switch whose first case falls into the second: the second arm is reached
-/// twice, so its emission is wrapped in a goto label.
+/// from two arms, so it is a merge node that follows the switch, and both
+/// arms break out of the labeled block before it.
 fn switch_with_case_fallthrough() -> Cfg<MockInst> {
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let first = cfg.new_block();
@@ -77,14 +78,34 @@ fn switch_with_case_fallthrough() -> Cfg<MockInst> {
 }
 
 #[test]
-fn children_are_allocated_before_their_parents_when_goto_labels_are_applied() {
+fn a_case_that_falls_into_another_breaks_to_the_labeled_block_before_it() {
     let cfg = switch_with_case_fallthrough();
     let tree = ControlTree::compute(&cfg);
 
-    assert!(
-        has_node_kind(&tree, |node| matches!(node, ControlNode::Label { .. })),
-        "the case fallthrough needs a label: {}",
-        pseudocode(&cfg, &tree)
+    assert!(tree.report().is_fully_structured(), "{:?}", tree.report());
+    assert_eq!(
+        pseudocode(&cfg, &tree),
+        "\
+.bb4: {
+    .bb2: {
+        switch (switch k) {
+            case {
+                a()
+                break .bb2;
+            }
+            case {
+                break .bb2;
+            }
+            default {
+                d()
+            }
+        }
+        break .bb4;
+    }
+    b()
+}
+return
+"
     );
     assert_eq!(tree.root().index(), tree.node_count() - 1);
     for id in tree.node_ids() {

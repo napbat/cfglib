@@ -34,6 +34,7 @@ fn expected<I>(cfg: &Cfg<I>, tree: &ControlTree) -> Option<SplError> {
         let found = match *tree.node(id) {
             ControlNode::Goto { .. } => Some(SplError::Goto(id)),
             ControlNode::TryCatch { .. } => Some(SplError::TryCatch(id)),
+            ControlNode::Labeled { .. } => Some(SplError::Label(id)),
             ControlNode::Label { block, body } => {
                 let names_its_loop = matches!(
                     tree.body(body),
@@ -94,9 +95,11 @@ fn names(tree: &ControlTree, block: BlockId) -> bool {
 /// the decomposition's to find. An exit without code inside a loop or one arm
 /// of a branch is an early return, as a `Return` there is, and a block
 /// without code that two constructs enter, such as a tail two arms at
-/// different depths share, has no place. Either is accepted only when
+/// different depths share, has no place, nor has a block without code that
+/// such a block alone leads to. Either is accepted only when
 /// `refused_with_code`, the same graph with code in every block, has no
-/// decomposition either: there the tree shows the goto or the return.
+/// decomposition either: there the tree shows the goto, the labeled block,
+/// or the return.
 fn check<I>(cfg: &Cfg<I>, refused_with_code: &dyn Fn() -> bool, context: &str) -> bool {
     let tree = ControlTree::compute(cfg);
     match (expected(cfg, &tree), SplDecomposition::compute(&tree, cfg)) {
@@ -124,8 +127,8 @@ fn check<I>(cfg: &Cfg<I>, refused_with_code: &dyn Fn() -> bool, context: &str) -
                 "{context}: {block} has no code"
             );
             assert!(
-                cfg.incoming(block).nth(1).is_some(),
-                "{context}: two edges enter {block}"
+                is_shared_past_blocks_without_code(cfg, block),
+                "{context}: two edges enter {block} or the blocks without code before it"
             );
             assert!(refused_with_code(), "{context}: decomposes with code");
             false
@@ -138,6 +141,23 @@ fn check<I>(cfg: &Cfg<I>, refused_with_code: &dyn Fn() -> bool, context: &str) -
         }
         (wanted, found) => panic!("{context}: expected {wanted:?}, got {found:?}"),
     }
+}
+
+/// Whether two edges enter `block`, or two enter the block without code
+/// whose only edge enters it, and so on back.
+fn is_shared_past_blocks_without_code<I>(cfg: &Cfg<I>, mut block: BlockId) -> bool {
+    for _ in cfg.block_ids() {
+        let mut incoming = cfg.incoming(block);
+        let (Some(edge), None) = (incoming.next(), incoming.next()) else {
+            return cfg.incoming(block).nth(1).is_some();
+        };
+        let source = cfg.edge(edge).source();
+        if !cfg.block(source).instructions().is_empty() || cfg.outgoing(source).nth(1).is_some() {
+            return false;
+        }
+        block = source;
+    }
+    false
 }
 
 const ONE_SUCCESSOR: [EdgeKind; 4] = [
@@ -417,19 +437,21 @@ fn first_node(
 
 #[test]
 fn a_goto_has_no_decomposition() {
-    // while (h) { if (b) goto y; }; x; y: return. The loop's second exit is
-    // a goto ahead, which the label at `y` resolves.
-    let (cfg, _) = build(
-        5,
+    // entry -> b | h, h -> b | exit, and a tagged back edge b -> h, with `b`
+    // empty: the loop {h, b} has two entries. The walk reaches `b` first, and
+    // its back edge to the loop it is not in yet is a goto ahead, before
+    // anything carries a label.
+    let (mut cfg, blocks) = build(
+        4,
         &[
-            (0, 1, FALL),
-            (1, 2, T),
-            (1, 3, F),
+            (0, 1, T),
+            (0, 2, F),
             (2, 1, T),
-            (2, 4, F),
-            (3, 4, FALL),
+            (2, 3, F),
+            (1, 2, EdgeKind::Back),
         ],
     );
+    cfg.block_mut(blocks[1]).instructions_mut().clear();
     let goto = first_node(&cfg, |node| matches!(node, ControlNode::Goto { .. }));
     assert_eq!(obstacle(&cfg), SplError::Goto(goto));
 }

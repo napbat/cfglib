@@ -77,7 +77,7 @@ pub enum SplNode {
 pub enum SplError {
     /// An unstructured transfer.
     Goto(ControlNodeId),
-    /// A label that is not just the name of a loop.
+    /// A label that is not just the name of a loop, or a labeled block.
     Label(ControlNodeId),
     /// A protected region with its handlers.
     TryCatch(ControlNodeId),
@@ -167,12 +167,13 @@ impl core::error::Error for SplError {}
 ///
 /// # What has no decomposition
 ///
-/// The grammar has no `goto`, no labeled loop, no exception handling, and one
-/// exit, at the end of the procedure. A tree with a `Goto`, a `Label`, a
-/// `TryCatch`, a `break` or `continue` that leaves more than the innermost
-/// loop, or a `Return` other than the last statement of the procedure has no
-/// decomposition, and nor has a graph with more than one exit block or with a
-/// block the root does not reach. [`SplError`] names the first of these.
+/// The grammar has no `goto`, no labeled loop or block, no exception
+/// handling, and one exit, at the end of the procedure. A tree with a `Goto`,
+/// a `Label`, a `Labeled` block, a `TryCatch`, a `break` or `continue` that
+/// leaves more than the innermost loop, or a `Return` other than the last
+/// statement of the procedure has no decomposition, and nor has a graph with
+/// more than one exit block or with a block the root does not reach.
+/// [`SplError`] names the first of these.
 ///
 /// The tree passes through a block without code, so such a block gets its
 /// leaf where flow enters it, as late as the edges allow. One that edges from

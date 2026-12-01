@@ -265,6 +265,14 @@ impl<F: FnMut(&mut dyn fmt::Write, ProgramPoint) -> fmt::Result> Printer<'_, F> 
                 self.queue_body(pending, body);
                 Ok(())
             }
+            ControlNode::Labeled { exit, body } => {
+                out.indent()?;
+                write!(out, "{}:", Label(exit))?;
+                out.open()?;
+                pending.push(Print::Close);
+                self.queue_body(pending, body);
+                Ok(())
+            }
             ControlNode::Goto { target } => {
                 out.indent()?;
                 write!(out, "goto {};", Label(target))?;

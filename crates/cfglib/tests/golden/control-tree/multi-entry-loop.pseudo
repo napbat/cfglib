@@ -1,9 +1,13 @@
-if (start) {
-} else {
-    .bb2:
-        work()
+.bb2: {
+    if (start) {
+    } else {
+        break .bb2;
+    }
+    .bb1:
+        if (i < n) {
+            break .bb2;
+        }
+    return
 }
-if (i < n) {
-    goto .bb2;
-}
-return
+work()
+goto .bb1;

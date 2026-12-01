@@ -4,14 +4,14 @@
 extern crate alloc;
 use alloc::vec;
 
-use super::{body_contains_block, find_try_catch, find_try_handlers, has_goto_to, pseudocode};
+use super::{body_contains_block, find_try_catch, find_try_handlers, pseudocode};
 use crate::block::BlockId;
 use crate::cfg::Cfg;
 use crate::edge::EdgeKind;
 use crate::flow::{Flow, FlowEffect};
 use crate::region::{Handler, HandlerBody, HandlerKind, Region};
 use crate::test_util::{MockInst, ff};
-use crate::{ControlNode, ControlTree, GotoDiagnostic, GotoReason};
+use crate::{ControlNode, ControlTree};
 
 /// A catch region over `protected` whose handler at `entry` owns `body`.
 fn catch_region(protected: &[BlockId], entry: BlockId, body: &[BlockId]) -> Region {
@@ -235,12 +235,13 @@ fn an_arm_converges_through_a_block_without_code_another_arm_passed() {
     assert_eq!(text.matches("after").count(), 1, "{text}");
 }
 
-/// A goto that a block without code would take names the block that it
-/// leads to, which carries a label, never the block itself. The arms cross:
-/// both reach `tail` through the block without code and both reach `c`, so
-/// neither is where they rejoin, and the second arm reaches each by a goto.
+/// Arms that cross at a block without code break out of the labeled block
+/// that the block it leads to follows: a block without code is no merge
+/// node, since flow into it is flow into its successor. Both arms reach
+/// `tail` through the block without code and both reach `c`, so neither is
+/// where they rejoin, and each is a merge node of the entry.
 #[test]
-fn a_goto_through_a_block_without_code_names_the_block_it_leads_to() {
+fn arms_that_cross_at_a_block_without_code_break_to_the_block_it_leads_to() {
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let a = cfg.new_block();
     let empty = cfg.new_block();
@@ -268,25 +269,41 @@ fn a_goto_through_a_block_without_code_names_the_block_it_leads_to() {
     let tree = ControlTree::compute(&cfg);
     let report = tree.report();
     let text = pseudocode(&cfg, &tree);
+    assert!(report.is_fully_structured(), "{report:?}\n{text}");
     assert_eq!(
-        report.gotos,
-        [
-            GotoDiagnostic {
-                target: tail,
-                reason: GotoReason::RevisitedTarget,
-            },
-            GotoDiagnostic {
-                target: c,
-                reason: GotoReason::RevisitedTarget,
+        text,
+        "\
+.bb3: {
+    .bb6: {
+        if (first_test) {
+            if (a) {
+                break .bb3;
+            } else {
+                break .bb6;
             }
-        ],
-        "{text}"
+        } else {
+            if (second_test) {
+                b
+                break .bb3;
+            } else {
+                break .bb6;
+            }
+        }
+    }
+    c
+}
+tail
+"
     );
-    assert!(report.unresolved_labels.is_empty(), "{report:?}\n{text}");
-    assert!(has_goto_to(&tree, tail), "{text}");
     assert!(
         tree.preorder()
-            .any(|id| matches!(*tree.node(id), ControlNode::Label { block, .. } if block == tail)),
+            .any(|id| matches!(*tree.node(id), ControlNode::Labeled { exit, .. } if exit == tail)),
+        "{text}"
+    );
+    assert!(
+        !tree
+            .preorder()
+            .any(|id| matches!(*tree.node(id), ControlNode::Labeled { exit, .. } if exit == empty)),
         "{text}"
     );
 }

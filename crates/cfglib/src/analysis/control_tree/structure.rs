@@ -16,7 +16,8 @@ use crate::block::BlockId;
 use crate::cfg::Cfg;
 use crate::edge::{EdgeId, EdgeKind};
 use crate::graph::dominator::{DominatorTree, PostDominatorTree};
-use crate::graph::loop_forest::LoopForest;
+use crate::graph::fanout::DenseFanout;
+use crate::graph::loop_forest::{LoopForest, LoopId};
 use crate::graph::traverse::reverse_postorder;
 use crate::graph::view::{Direction, VirtualRoot};
 use crate::region::{Handler, Region, RegionId};
@@ -32,6 +33,7 @@ mod extent;
 mod frames;
 mod labels;
 mod loops;
+mod placement;
 mod rejoin;
 mod try_catch;
 mod walk;
@@ -98,8 +100,29 @@ struct Structurer<'cfg, I, E> {
     /// structurer recover those loops without requiring frontends to mutate
     /// the lossless native edge classification.
     back_edges: BTreeSet<(BlockId, BlockId)>,
+    /// For each edge, whether it is one of [`back_edges`](Self::back_edges).
+    back_edge_ids: Vec<bool>,
+    /// The class of each block (see [`classify`]).
+    kinds: Vec<BlockFlowKind>,
     /// The loops, honoring tagged back edges, nested by the forest.
     forest: Rc<LoopForest>,
+    /// The loops of the forest that are not properly nested, whose header
+    /// does not dominate their latches: a membership test of a block scans
+    /// them, as the forest's innermost loop does not name them.
+    unnested_loops: Vec<LoopId>,
+    /// The dominator tree: a merge node goes after the construct of its
+    /// immediate dominator.
+    dom: DominatorTree,
+    /// For each block, the merge nodes its construct places after itself
+    /// (see [`placement`]).
+    placed: DenseFanout<BlockId, BlockId>,
+    /// The reverse postorder from the entry, until the run takes it.
+    order: Vec<BlockId>,
+    /// Each block's place in the reverse postorder from the entry, by dense
+    /// index; a block the entry cannot reach comes after all of them.
+    rank: Vec<usize>,
+    /// Which blocks end an open labeled block, by dense index.
+    merge_labels: Vec<placement::MergeLabel>,
     /// Region anchor (first protected block in reverse postorder) → the
     /// regions anchored there, outermost (largest protected set) first.
     anchors: BTreeMap<BlockId, Vec<(RegionId, &'cfg Region)>>,
@@ -132,6 +155,10 @@ struct Structurer<'cfg, I, E> {
     /// which the sweep emits, lowest block first. A target the walk emits
     /// later is skipped there: an emitted block stays emitted.
     unemitted_targets: BTreeSet<BlockId>,
+    /// How many walks ended at a block of several sequential successors and
+    /// no branch: a walk that ends there goes on where the construct around
+    /// it does, since which successor a run takes is the dialect's to know.
+    silent_ends: u32,
     /// Where the arms of a branch beside a diverging arm rejoin, for the
     /// last stop that needed it.
     rejoins: rejoin::Rejoins,
@@ -152,6 +179,10 @@ impl ControlTree {
     ///   `Switch` with an explicit default arm and case edge identities
     /// - Loop transfers: `Break` / `Continue` derived from natural-loop
     ///   membership, labeled when they cross an enclosing loop
+    /// - Merge nodes: a block that forward edges from two or more blocks
+    ///   enter follows the construct of its immediate dominator after a
+    ///   [`Labeled`](super::ControlNode::Labeled) block, and transfers to it
+    ///   from inside are `Break`s that name it (see below)
     /// - Exception regions: `TryCatch` when every handler has a complete
     ///   [`HandlerBody`](crate::HandlerBody) and one `try` can hold the
     ///   protected code (ordinary flow enters it at its first block only, and
@@ -161,9 +192,9 @@ impl ControlTree {
     ///   region's first finally, as a lowering that keeps one copy of the
     ///   finally emits it, the `try` body and the catch arms end at its entry:
     ///   that flow is the `try` completing, which runs the finally
-    /// - Unstructured flow: `Label` / `Goto` (for `Jump` edges no loop context
-    ///   absorbs, transfers that leave a structural bound, and transfers into
-    ///   already-emitted code)
+    /// - Unstructured flow: `Label` / `Goto`, only for a second entry into an
+    ///   irreducible loop and for a transfer that leaves the bound of a `try`
+    ///   body, a handler, or a loop for code the construct may not hold
     ///
     /// Other regions remain ordinary control flow: the structurer does not
     /// guess which blocks belong inside a handler, and does not show protected
@@ -182,6 +213,28 @@ impl ControlTree {
     /// tree's [`report`](Self::report) lists every emitted goto, swept block,
     /// and unstructured region so consumers can degrade per construct instead
     /// of guessing from the tree shape.
+    ///
+    /// # Merge nodes
+    ///
+    /// A *merge node* is a block that forward edges from two or more blocks
+    /// enter; a back edge, an exception edge, and an edge from a block
+    /// without code that passes flow on do not count as their own. It follows
+    /// the construct of its immediate dominator, in the statements that hold
+    /// that construct, after a [`Labeled`](super::ControlNode::Labeled) block
+    /// that holds the construct: Ramsey's rule ("Beyond Relooper", PACMPL 6,
+    /// ICFP 2022). The merge nodes of one construct nest in reverse
+    /// postorder, the lowest innermost, so code reaches each from inside a
+    /// labeled block that ends before it. A merge node outside a loop whose
+    /// dominator lies inside the loop follows the outermost such loop
+    /// instead, since a loop here runs its body again where Ramsey's loop
+    /// form ends. A block that one forward edge enters is code in place, in
+    /// the arm that edge leaves, even outside the loop that arm is in.
+    ///
+    /// The construct still rejoins at its merge point, below, and its arms
+    /// still end there silently, so a labeled block that no `break` names is
+    /// left out: when the merge point is the only merge node, a tree has a
+    /// labeled block only for a transfer from deeper inside an arm. On a
+    /// reducible graph without exception regions, no transfer needs a goto.
     ///
     /// # Merge points and exit-free regions
     ///
@@ -242,8 +295,9 @@ impl ControlTree {
     /// `if { loop { spin } }; out`, and a graph with no exit at all would need
     /// an arbitrary block as the exit. With the cut, the exiting arm is the
     /// `else` arm, and a transfer into an exit-free region stays explicit:
-    /// when two arms enter the same exit-free loop, the structurer emits a
-    /// [`ControlNode::Goto`] in the later one instead of ending it silently.
+    /// when two arms enter the same exit-free loop, the loop is a merge node,
+    /// and the arms break out of the labeled block it follows instead of
+    /// ending silently.
     ///
     /// # Blocks without code
     ///
@@ -251,22 +305,23 @@ impl ControlTree {
     /// only passes flow on to one successor emits nothing, so no label could
     /// name it. A transfer into it is a transfer to that successor: the walk
     /// goes on there whether the block was already passed or lies beyond the
-    /// bound, and a goto names the block that carries code. A loop whose
-    /// follow is such a block leaves at the block the follow leads to as
-    /// well: a transfer there from inside the loop is a `break`, so the
-    /// latch of an outer `for` that a `continue outer` and the end of the
-    /// inner loop both reach, past a block without code, runs once after
-    /// the inner loop.
+    /// bound, and a `break` or goto names the block that carries code. Such
+    /// a block is no merge node either; the edges into it count as edges
+    /// into its successor. A loop whose follow is such a block leaves at the
+    /// block the follow leads to as well: a transfer there from inside the
+    /// loop is a `break`, so the latch of an outer `for` that a `continue
+    /// outer` and the end of the inner loop both reach, past a block without
+    /// code, runs once after the inner loop.
     ///
     /// # Arms that revisit earlier code
     ///
-    /// A switch owns an arm's entry block only when nothing emitted or
-    /// claimed it before. An arm that targets earlier code, such as the
-    /// enclosing loop's header, a shared tail, or the block a sibling arm
-    /// already owns (a default that shares a case's target), is a transfer: a
-    /// `Continue`, a `Break`, or a [`ControlNode::Goto`]. The block is never
-    /// emitted a second time, and a case that jumps back to its own loop header
-    /// cannot recurse without end.
+    /// A switch owns an arm's entry block only when nothing emitted, claimed,
+    /// or placed it before. An arm that targets other code, such as the
+    /// enclosing loop's header, a shared tail, a merge node, or the block a
+    /// sibling arm already owns (a default that shares a case's target), is a
+    /// transfer: a `Continue`, a `Break`, or a [`ControlNode::Goto`]. The
+    /// block is never emitted a second time, and a case that jumps back to its
+    /// own loop header cannot recurse without end.
     ///
     /// # Code the entry does not reach
     ///
@@ -440,7 +495,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // The structurer also lays out code the entry cannot reach, so its
         // loops are those of the live program and of that code alike.
         let forest = Rc::new(LoopForest::compute_all(cfg, &dom));
-        let back_edges = forest
+        let back_edges: BTreeSet<(BlockId, BlockId)> = forest
             .loops()
             .flat_map(|lp| {
                 let header = forest.header(lp);
@@ -462,6 +517,21 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         roots.dedup();
         let claims = region_claims(cfg);
         let mut extents = ExtentWalk::default();
+        let order = reverse_postorder(cfg, cfg.entry(), Direction::Forward);
+        let mut rank = alloc::vec![usize::MAX; cfg.block_bound()];
+        for (place, block) in order.iter().enumerate() {
+            rank[block.index()] = place;
+        }
+        let unnested_loops = forest.loops().filter(|&lp| !forest.is_nested(lp)).collect();
+        let mut back_edge_ids = alloc::vec![false; cfg.edge_bound()];
+        for edge in cfg.edge_ids() {
+            let ends = cfg.edge(edge);
+            back_edge_ids[edge.index()] = back_edges.contains(&(ends.source(), ends.target()));
+        }
+        let mut kinds = alloc::vec![BlockFlowKind::Linear; cfg.block_bound()];
+        for block in cfg.block_ids() {
+            kinds[block.index()] = classify(cfg, &back_edge_ids, block);
+        }
         Self {
             cfg,
             pdom: PostDominatorTree::compute(&VirtualRoot::new(cfg, &roots)),
@@ -470,7 +540,15 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             }),
             reachable,
             back_edges,
+            back_edge_ids,
+            kinds,
             forest,
+            unnested_loops,
+            dom,
+            placed: DenseFanout::default(),
+            order,
+            rank,
+            merge_labels: alloc::vec![placement::MergeLabel::Free; cfg.block_bound()],
             anchors: BTreeMap::new(),
             visited: alloc::vec![false; cfg.block_bound()],
             emptied,
@@ -484,6 +562,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             unclaimed: Rc::new(claims.unclaimed),
             handler_claims: claims.handlers,
             unemitted_targets: BTreeSet::new(),
+            silent_ends: 0,
             rejoins: rejoin::Rejoins::default(),
             report: StructuringReport::default(),
             tables: Tables::new(),
@@ -493,8 +572,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
 
     fn run(mut self) -> ControlTree {
         let cfg = self.cfg;
-        let order = reverse_postorder(cfg, cfg.entry(), Direction::Forward);
+        let order = core::mem::take(&mut self.order);
         self.anchors = try_catch::region_anchors(cfg, &order);
+        self.placed = self.merges_by_placer();
         let mut body = self.lift_region(cfg.entry(), Bound::Whole, None);
 
         // Completeness sweep: emit every block the structured walk refused or
@@ -502,14 +582,15 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // exception edges that lead there stay resolvable. The entry's blocks
         // come first, then the handlers' own blocks — a pad with no exception
         // edge or a funclet carries code, though no edge from the entry leads
-        // to it.
+        // to it. A block that only passes flow on holds nothing to emit: the
+        // walks that passed it went on where it leads.
         let sweep_order = self.sweep_order(&order);
         // A block that is emitted stays emitted, so the sweep only moves
         // forward through the order.
         let mut next = 0;
         while let Some(offset) = sweep_order[next..]
             .iter()
-            .position(|&block| !self.is_visited(block))
+            .position(|&block| !self.is_visited(block) && !self.passes_flow_on(block))
         {
             next += offset;
             self.sweep(sweep_order[next], &mut body);
@@ -610,8 +691,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     }
 
     fn is_back_edge(&self, edge: EdgeId) -> bool {
-        let edge = self.cfg.edge(edge);
-        self.back_edges.contains(&(edge.source(), edge.target()))
+        self.back_edge_ids[edge.index()]
     }
 
     /// The target of the back edge that leaves `block` by sequential flow.
@@ -623,27 +703,41 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     fn flow_back_edge_target(&self, block: BlockId) -> Option<BlockId> {
         let cfg = self.cfg;
         cfg.outgoing(block)
-            .map(|edge| cfg.edge(edge))
-            .find(|edge| {
-                !edge.kind().is_exceptional()
-                    && self.back_edges.contains(&(edge.source(), edge.target()))
-            })
-            .map(|edge| edge.target())
+            .find(|&edge| !cfg.edge(edge).kind().is_exceptional() && self.is_back_edge(edge))
+            .map(|edge| cfg.edge(edge).target())
     }
 
     fn classify_block(&self, block: BlockId) -> BlockFlowKind {
+        self.kinds[block.index()]
+    }
+
+    /// Whether the walk out of the source of `edge`, a block of `kind`,
+    /// takes the edge: a branch takes its true and false edges, a dispatch
+    /// and a loop header all of theirs, a latch its back edge, a block that
+    /// jumps its first jump, and any other block its sequential successor
+    /// when it has only one. A block with several sequential successors and
+    /// no branch ends the walk, so it takes none of them.
+    fn walk_takes(&self, edge: EdgeId, kind: BlockFlowKind) -> bool {
         let cfg = self.cfg;
-        let successors: Vec<EdgeId> = cfg.outgoing(block).collect();
-        if cfg.incoming(block).any(|edge| self.is_back_edge(edge)) {
-            BlockFlowKind::LoopHeader
-        } else if let Some(branch) = branching(cfg, &successors) {
-            branch
-        } else if self.flow_back_edge_target(block).is_some() {
-            BlockFlowKind::BackEdge
-        } else if has_edge_kind(cfg, &successors, EdgeKind::Jump) {
-            BlockFlowKind::Jump
-        } else {
-            BlockFlowKind::Linear
+        let source = cfg.edge(edge).source();
+        match kind {
+            BlockFlowKind::LoopHeader | BlockFlowKind::Switch => true,
+            BlockFlowKind::Conditional => matches!(
+                cfg.edge(edge).kind(),
+                EdgeKind::ConditionalTrue | EdgeKind::ConditionalFalse
+            ),
+            BlockFlowKind::BackEdge => self.is_back_edge(edge),
+            BlockFlowKind::Jump => {
+                cfg.outgoing(source)
+                    .find(|&out| cfg.edge(out).kind() == EdgeKind::Jump)
+                    == Some(edge)
+            }
+            BlockFlowKind::Linear => {
+                let mut flow = cfg
+                    .outgoing(source)
+                    .filter(|&out| !cfg.edge(out).kind().is_exceptional());
+                flow.next().is_some() && flow.next().is_none()
+            }
         }
     }
 
@@ -669,6 +763,63 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         if !span.is_empty() {
             result.push(ControlNode::Block(span));
         }
+    }
+
+    /// Whether exactly one edge that is not a back edge enters `block`: the
+    /// edge being lifted is its only way in, so its code can follow there.
+    fn sole_forward_entry(&self, block: BlockId) -> bool {
+        let mut forward = self
+            .cfg
+            .incoming(block)
+            .filter(|&edge| !self.is_back_edge(edge));
+        forward.next().is_some() && forward.next().is_none()
+    }
+}
+
+/// How `block` leaves, with `is_back` telling the back edges by edge index:
+/// a loop header when a back edge enters it, a branch for a true and a false
+/// edge or a case edge, a latch for a back edge by sequential flow, and
+/// otherwise a block that jumps or one that falls through.
+fn classify<I, E>(cfg: &Cfg<I, E>, is_back: &[bool], block: BlockId) -> BlockFlowKind {
+    if cfg.incoming(block).any(|edge| is_back[edge.index()]) {
+        return BlockFlowKind::LoopHeader;
+    }
+    let (mut on_true, mut on_false, mut case, mut jump, mut back) =
+        (false, false, false, false, false);
+    for edge in cfg.outgoing(block) {
+        let kind = cfg.edge(edge).kind();
+        match kind {
+            EdgeKind::ConditionalTrue => on_true = true,
+            EdgeKind::ConditionalFalse => on_false = true,
+            EdgeKind::SwitchCase => case = true,
+            EdgeKind::Jump => jump = true,
+            _ => {}
+        }
+        back |= !kind.is_exceptional() && is_back[edge.index()];
+    }
+    if on_true && on_false {
+        BlockFlowKind::Conditional
+    } else if case {
+        BlockFlowKind::Switch
+    } else if back {
+        BlockFlowKind::BackEdge
+    } else if jump {
+        BlockFlowKind::Jump
+    } else {
+        BlockFlowKind::Linear
+    }
+}
+
+/// The only sequential successor of `block`, and how many sequential edges
+/// leave it, counted up to two.
+fn sole_flow_successor<I, E>(cfg: &Cfg<I, E>, block: BlockId) -> (Option<BlockId>, usize) {
+    let mut flow = cfg
+        .outgoing(block)
+        .filter(|&edge| !cfg.edge(edge).kind().is_exceptional());
+    match (flow.next(), flow.next()) {
+        (None, _) => (None, 0),
+        (Some(only), None) => (Some(cfg.edge(only).target()), 1),
+        (Some(_), Some(_)) => (None, 2),
     }
 }
 

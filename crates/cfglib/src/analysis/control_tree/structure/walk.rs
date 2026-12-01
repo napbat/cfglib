@@ -10,7 +10,8 @@ use super::super::report::{GotoDiagnostic, GotoReason};
 use super::bound::Bound;
 use super::branches::Conditional;
 use super::frames::{Frame, Next, Returned};
-use super::{BlockFlowKind, Structurer, flow_successors};
+use super::placement::Merges;
+use super::{BlockFlowKind, Structurer, sole_flow_successor};
 use crate::block::BlockId;
 use crate::edge::{EdgeId, EdgeKind};
 
@@ -25,6 +26,9 @@ pub(super) struct RegionWalk {
     stop: Option<BlockId>,
     /// The block the walk enters next; `None` ends it.
     current: Option<BlockId>,
+    /// Where the walk goes on when it ends at a block of several sequential
+    /// successors and no branch, until it reaches that block itself.
+    silent_end: Option<BlockId>,
     result: Vec<ControlNode>,
     awaiting: Awaiting,
 }
@@ -53,9 +57,17 @@ impl RegionWalk {
             allowed,
             stop,
             current: Some(head),
+            silent_end: None,
             result: Vec::new(),
             awaiting: Awaiting::Nothing,
         }
+    }
+
+    /// The walk, going on at `follow` when it ends at a block of several
+    /// sequential successors and no branch.
+    pub(super) const fn going_on_at(mut self, follow: Option<BlockId>) -> Self {
+        self.silent_end = follow;
+        self
     }
 }
 
@@ -67,13 +79,8 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 walk.result.extend(returned.into_nodes());
                 return Next::Return(Returned::Nodes(core::mem::take(&mut walk.result)));
             }
-            Awaiting::Construct => {
-                let (node, next) = returned.into_construct();
-                walk.result.push(node);
-                walk.current = next;
-            }
+            Awaiting::Construct => walk.current = returned.append_to(&mut walk.result),
         }
-        let cfg = self.cfg;
         // Blocks passed through since the walk last entered one: more than
         // there are blocks means a cycle of blocks without code.
         let mut passed = 0;
@@ -81,7 +88,13 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             if Some(block) == walk.stop {
                 break;
             }
-            if let Some(node) = self.resolve_loop_transfer(block) {
+            if let Some(node) = self.resolve_loop_transfer(block, walk.stop) {
+                walk.result.push(node);
+                break;
+            }
+            if let Some(node) = self.resolve_merge_transfer(block) {
+                // A merge node placed after the labeled block this walk is
+                // in: the transfer leaves the labeled block.
                 walk.result.push(node);
                 break;
             }
@@ -98,17 +111,19 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 break;
             }
             if !walk.allowed.contains(block) {
-                // Exclusively owned out-of-bound code — a single predecessor,
-                // so this transfer is its only entry, and no exception region
+                // Exclusively owned out-of-bound code — one forward edge, so
+                // this transfer is its only entry, and no exception region
                 // claims it — inlines here instead of degrading to a goto
                 // (javac hoists `break label` bodies out of line like this).
-                // The inlined walk stays within unclaimed code, so it never
-                // pulls another region's blocks into this construct.
-                // Anything else is recorded, never dropped: the jump is
-                // explicit and the completeness sweep emits the target under
-                // the matching label. A block without code is left for the
-                // walk that owns it, and flow goes on where it leads.
-                if cfg.incoming(block).take(2).count() == 1 && !self.is_claimed(block) {
+                // A back edge into it is the continue of a loop it heads,
+                // which the inlined walk structures. The inlined walk stays
+                // within unclaimed code, so it never pulls another region's
+                // blocks into this construct. Anything else is recorded,
+                // never dropped: the jump is explicit and the completeness
+                // sweep emits the target under the matching label. A block
+                // without code is left for the walk that owns it, and flow
+                // goes on where it leads.
+                if self.sole_forward_entry(block) && !self.is_claimed(block) {
                     walk.awaiting = Awaiting::Inline;
                     let bound = Bound::Set(Rc::clone(&self.unclaimed));
                     return Next::Call(Frame::Region(RegionWalk::new(block, bound, walk.stop)));
@@ -123,8 +138,15 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             passed = 0;
 
             self.visit(block);
+            if walk.silent_end == Some(block) {
+                walk.silent_end = None;
+            }
+            let silent_ends = self.silent_ends;
             match self.lift_entered(block, &walk.allowed, walk.stop, &mut walk.result) {
-                Lifted::Next(next) => walk.current = next,
+                Lifted::Next(next) => {
+                    let silent = self.silent_ends != silent_ends;
+                    walk.current = next.or_else(|| walk.silent_end.take().filter(|_| silent));
+                }
                 Lifted::Construct(frame) => {
                     walk.awaiting = Awaiting::Construct;
                     return Next::Call(frame);
@@ -134,30 +156,35 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         Next::Return(Returned::Nodes(core::mem::take(&mut walk.result)))
     }
 
-    /// The block that flow reaches through `block` when `block` holds no
-    /// code, has one sequential successor, and is neither a loop's header
-    /// or latch nor a try's anchor; `passed` counts the blocks a walk passed
-    /// through in a row.
+    /// The block that flow reaches through `block` when `block` passes flow
+    /// on (see [`passes_flow_on`](Self::passes_flow_on)); `passed` counts the
+    /// blocks a walk passed through in a row.
     ///
     /// Such a block emits nothing, so a goto to it would name a label that no
     /// statement carries. A transfer into it is a transfer to its successor,
     /// whether the walk that owns it already passed it or has yet to.
     pub(super) fn pass_through(&self, block: BlockId, passed: &mut usize) -> Option<BlockId> {
-        if self.instruction_count(block) != 0
-            || *passed >= self.cfg.block_bound()
-            || self.anchors.contains_key(&block)
-            || !matches!(
-                self.classify_block(block),
-                BlockFlowKind::Linear | BlockFlowKind::Jump
-            )
-        {
+        if *passed >= self.cfg.block_bound() || !self.passes_flow_on(block) {
             return None;
         }
-        let &[next] = flow_successors(self.cfg, block).as_slice() else {
+        let (Some(next), _) = sole_flow_successor(self.cfg, block) else {
             return None;
         };
         *passed += 1;
         Some(next)
+    }
+
+    /// Whether `block` holds no code, has one sequential successor, and is
+    /// neither a loop's header or latch nor a try's anchor: flow into it is
+    /// flow into its successor.
+    pub(super) fn passes_flow_on(&self, block: BlockId) -> bool {
+        self.instruction_count(block) == 0
+            && !self.anchors.contains_key(&block)
+            && matches!(
+                self.classify_block(block),
+                BlockFlowKind::Linear | BlockFlowKind::Jump
+            )
+            && sole_flow_successor(self.cfg, block).1 == 1
     }
 
     /// Enter an already-visited block: the try region it anchors, or else its
@@ -165,7 +192,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     ///
     /// [`step_region`](Self::step_region)'s walk and a switch arm, whose entry
     /// the switch visits ahead of the walk, both enter blocks here, so a
-    /// region anchored at an arm entry is structured like any other.
+    /// region anchored at an arm entry is structured like any other. A `try`
+    /// places after itself the merge nodes its anchor dominates that no
+    /// region names; its body places the protected ones.
     pub(super) fn lift_entered(
         &mut self,
         block: BlockId,
@@ -174,6 +203,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         result: &mut Vec<ControlNode>,
     ) -> Lifted<'cfg> {
         if let Some(frame) = self.select_try(block, allowed) {
+            let frame = self.place_merges(block, allowed, stop, Merges::Unclaimed, |_| frame);
             return Lifted::Construct(frame);
         }
         self.lift_block(block, allowed, stop, result)
@@ -184,7 +214,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// This is the single classification path: [`lift_entered`](Self::lift_entered)
     /// and the try-body anchor both run it, so a region anchored at a branch,
     /// dispatch, or loop header keeps its structure inside the enclosing
-    /// construct.
+    /// construct. A branch, a dispatch, and a loop place after themselves the
+    /// merge nodes their block dominates; a loop places those inside it in
+    /// its body.
     pub(super) fn lift_block(
         &mut self,
         block: BlockId,
@@ -197,19 +229,31 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
 
         match self.classify_block(block) {
             BlockFlowKind::LoopHeader => {
-                return Lifted::Construct(self.begin_loop(block, allowed));
+                let lp = self
+                    .forest
+                    .loop_of_header(block)
+                    .expect("a block with an incoming back edge heads a loop of the forest");
+                let frame = self.place_merges(block, allowed, stop, Merges::OutsideLoop(lp), |s| {
+                    s.begin_loop(block, allowed)
+                });
+                return Lifted::Construct(frame);
             }
             BlockFlowKind::Conditional => {
-                let conditional = Conditional::new(block, allowed.clone(), stop);
-                return Lifted::Construct(Frame::Conditional(conditional));
+                let frame = self.place_merges(block, allowed, stop, Merges::All, |_| {
+                    Frame::Conditional(Conditional::new(block, allowed.clone(), stop))
+                });
+                return Lifted::Construct(frame);
             }
             BlockFlowKind::Switch => {
-                return Lifted::Construct(self.begin_switch(block, allowed, stop));
+                let frame = self.place_merges(block, allowed, stop, Merges::All, |s| {
+                    s.begin_switch(block, allowed, stop)
+                });
+                return Lifted::Construct(frame);
             }
             BlockFlowKind::BackEdge => {
                 self.push_block(result, block);
                 if let Some(target) = self.flow_back_edge_target(block) {
-                    if let Some(node) = self.resolve_loop_transfer(target) {
+                    if let Some(node) = self.resolve_loop_transfer(target, stop) {
                         result.push(node);
                     } else {
                         self.push_goto(result, target, GotoReason::RevisitedTarget);
@@ -236,16 +280,30 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // Advance along the single sequential successor; exception edges are
         // not sequential flow, so they never block the advance. The walk in
         // [`step_region`](Self::step_region) resolves the target against the
-        // stop block, the loop stack, and the enclosing bound.
-        let flow_succs = flow_successors(cfg, block);
-        if let &[only] = flow_succs.as_slice() {
-            return Lifted::Next(Some(only));
+        // stop block, the loop stack, and the enclosing bound. A block with
+        // several sequential successors and no branch ends the walk, which
+        // goes on where the construct around it does (see `silent_ends`).
+        match sole_flow_successor(cfg, block) {
+            (Some(only), _) => Lifted::Next(Some(only)),
+            (None, count) => {
+                if count > 1 {
+                    self.silent_ends += 1;
+                }
+                Lifted::Next(None)
+            }
         }
-        Lifted::Next(None)
     }
 
     /// Emit a block whose flow leaves through explicit jumps, and return the
     /// block sequential flow continues at (if any).
+    ///
+    /// A jump is flow like any other: a jump to the stop ends the walk, a
+    /// jump to a loop's continue point or follow is a `continue` or a
+    /// `break`, a jump to a placed merge node leaves its labeled block, and
+    /// the walk resolves any other target as it resolves the successor of a
+    /// block that falls through. Of several jumps, the first is the flow;
+    /// code that only a later one reaches is still owned, so the sweep emits
+    /// it under its label when no walk does.
     fn lift_jump(
         &mut self,
         block: BlockId,
@@ -255,50 +313,59 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     ) -> Option<BlockId> {
         let cfg = self.cfg;
         self.push_block(result, block);
-        for &eid in outgoing {
-            let edge = cfg.edge(eid);
-            if edge.kind() != EdgeKind::Jump {
-                continue;
-            }
-            let target = edge.target();
-            if Some(target) == stop {
-                // The jump lands exactly on the enclosing construct's
-                // convergence point (an arm skipping its sibling to reach the
-                // join): structurally the arm simply ends.
-                continue;
-            }
-            if let Some(node) = self.resolve_loop_transfer(target) {
-                result.push(node);
-            } else if !self.is_visited(target)
-                && cfg.incoming(target).take(2).count() == 1
-                && !self.is_claimed(target)
-            {
-                // Exclusively owned jump target — this explicit jump is its
-                // only entry and no exception region claims it (javac jumps
-                // over handler code to reach a join): sequential flow simply
-                // continues there.
-                return Some(target);
-            } else {
-                self.push_goto(result, target, GotoReason::ExplicitJump);
+        let mut targets = outgoing
+            .iter()
+            .map(|&eid| cfg.edge(eid))
+            .filter(|edge| edge.kind() == EdgeKind::Jump)
+            .map(|edge| edge.target());
+        let target = targets.next()?;
+        for later in targets {
+            if !self.is_visited(later) {
+                self.unemitted_targets.insert(later);
             }
         }
-        None
+        if Some(target) == stop {
+            // The jump lands exactly on the enclosing construct's
+            // convergence point (an arm skipping its sibling to reach the
+            // join): structurally the arm simply ends.
+            return None;
+        }
+        match self
+            .resolve_loop_transfer(target, stop)
+            .or_else(|| self.resolve_merge_transfer(target))
+        {
+            Some(node) => {
+                result.push(node);
+                None
+            }
+            None => Some(target),
+        }
     }
 
-    /// The ultimate target of a chain of pure jump trampolines: an unemitted,
+    /// The ultimate target of a chain of pure jump trampolines: an
     /// instruction-free block with a single unconditional successor forwards
-    /// a resolution unchanged. A lift into HLIL empties dialect-declared pure
-    /// transfers in its working view before structuring (javac's `break`
-    /// routes through such blocks); frontends structuring a raw [`Cfg`] whose
-    /// jump encodings occupy an instruction clear them the same way.
+    /// a resolution unchanged, the second time a transfer passes it as much
+    /// as the first. The chain ends at the first block an enclosing loop
+    /// continues or breaks at, and at `stop`, past which the walk does not go.
+    /// A lift into HLIL empties dialect-declared pure transfers in its
+    /// working view before structuring (javac's `break` routes through such
+    /// blocks); frontends structuring a raw [`Cfg`] whose jump encodings
+    /// occupy an instruction clear them the same way.
     ///
     /// [`Cfg`]: crate::Cfg
-    fn through_trampolines(&self, target: BlockId) -> (BlockId, Vec<BlockId>) {
+    pub(super) fn through_trampolines(
+        &self,
+        target: BlockId,
+        stop: Option<BlockId>,
+    ) -> (BlockId, Vec<BlockId>) {
         let cfg = self.cfg;
         let mut hops = Vec::new();
         let mut current = target;
         for _ in 0..8 {
-            if self.is_visited(current) || self.instruction_count(current) != 0 {
+            if self.instruction_count(current) != 0
+                || self.loop_targets.contains_key(&current)
+                || (Some(current) == stop && current != target)
+            {
                 break;
             }
             let mut normal = cfg
@@ -320,9 +387,18 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// Resolve a control transfer against the enclosing loops: `continue`
     /// when it reaches a loop's continue point, `break` when it reaches a
     /// loop's follow. Inner loops win; resolving against an outer loop labels
-    /// it.
-    pub(super) fn resolve_loop_transfer(&mut self, target: BlockId) -> Option<ControlNode> {
-        let (target, hops) = self.through_trampolines(target);
+    /// it. A chain of trampolines that reaches `stop`, the stop of the walk
+    /// that makes the transfer, ends there silently instead, unless a loop
+    /// names the stop too.
+    pub(super) fn resolve_loop_transfer(
+        &mut self,
+        target: BlockId,
+        stop: Option<BlockId>,
+    ) -> Option<ControlNode> {
+        let (target, hops) = self.through_trampolines(target, stop);
+        if Some(target) == stop && !hops.is_empty() && !self.loop_targets.contains_key(&target) {
+            return None;
+        }
         // The innermost loop that names the target: the last position pushed
         // for it, since the loops leave in the order they entered.
         let position = self

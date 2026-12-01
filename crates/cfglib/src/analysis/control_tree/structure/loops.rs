@@ -15,6 +15,7 @@ use super::bound::Bound;
 use super::branches::{Conditional, conditional_targets};
 use super::exits::LoopExits;
 use super::frames::{Frame, Next, Returned};
+use super::placement::Merges;
 use super::walk::RegionWalk;
 use super::{BlockFlowKind, LoopContext, Structurer, branching, flow_successors};
 use crate::block::BlockId;
@@ -413,11 +414,14 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // (a protected loop whose latch the try does not protect, a block that
         // another region claims) would end up inside a construct that does not
         // own it. The loop is then an endless loop whose exits are transfers.
+        // A test block that ends an open labeled block is a merge node that
+        // an enclosing construct places after itself, not this loop's test.
+        let held = |s: &Self, block: BlockId| allowed.contains(block) && !s.is_reserved(block);
         let shape = match classify_loop(cfg, natural, header, &self.visited) {
-            LoopShape::While { ref chain, .. } if !chain.iter().all(|&b| allowed.contains(b)) => {
+            LoopShape::While { ref chain, .. } if !chain.iter().all(|&b| held(self, b)) => {
                 LoopShape::Endless
             }
-            LoopShape::DoWhile { latch, .. } if !allowed.contains(latch) => LoopShape::Endless,
+            LoopShape::DoWhile { latch, .. } if !held(self, latch) => LoopShape::Endless,
             shape => shape,
         };
         let (follow, continue_target) = match &shape {
@@ -576,12 +580,25 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 match branching(cfg, &outgoing) {
                     Some(BlockFlowKind::Conditional) => {
                         header_body.awaiting = HeaderWait::Branch;
-                        let conditional = Conditional::new(header, bound, header_body.stop);
-                        return Next::Call(Frame::Conditional(conditional));
+                        let stop = header_body.stop;
+                        return Next::Call(self.place_merges(
+                            header,
+                            &bound,
+                            stop,
+                            Merges::All,
+                            |_| Frame::Conditional(Conditional::new(header, bound.clone(), stop)),
+                        ));
                     }
                     Some(BlockFlowKind::Switch) => {
                         header_body.awaiting = HeaderWait::Branch;
-                        return Next::Call(self.begin_switch(header, &bound, header_body.stop));
+                        let stop = header_body.stop;
+                        return Next::Call(self.place_merges(
+                            header,
+                            &bound,
+                            stop,
+                            Merges::All,
+                            |s| s.begin_switch(header, &bound, stop),
+                        ));
                     }
                     _ => {}
                 }
@@ -595,8 +612,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 Self::next_target(header_body, targets.into_iter())
             }
             HeaderWait::Branch => {
-                let (node, next) = returned.into_construct();
-                header_body.body.push(node);
+                let next = returned.append_to(&mut header_body.body);
                 let Some(merge) = next else {
                     return Next::Return(Returned::Nodes(core::mem::take(&mut header_body.body)));
                 };

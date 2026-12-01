@@ -7,7 +7,6 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::super::node::{ControlNode, SwitchCase};
-use super::super::report::GotoReason;
 use super::Structurer;
 use super::bound::Bound;
 use super::frames::{Frame, Next, Returned};
@@ -177,16 +176,19 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// The block the walk resumes at after `node`, a construct whose merge is
     /// `merge`.
     ///
-    /// A merge that was already emitted is a transfer (a `continue`, a
-    /// `break`, or a goto), unless no path reaches the end of `node`: when
-    /// every arm already ends in a `break`, `continue`, or return, one more
-    /// after the construct would be dead code.
+    /// A merge that was already emitted, or that ends an open labeled block,
+    /// is a transfer (a `continue`, a `break`, or a goto), unless no path
+    /// reaches the end of `node`: when every arm already ends in a `break`,
+    /// `continue`, or return, one more after the construct would be dead
+    /// code.
     pub(super) fn resume_after(
         &mut self,
         node: &ControlNode,
         merge: Option<BlockId>,
     ) -> Option<BlockId> {
-        merge.filter(|&next| !(self.is_visited(next) && self.never_completes(*node)))
+        merge.filter(|&next| {
+            !((self.is_visited(next) || self.is_reserved(next)) && self.never_completes(*node))
+        })
     }
 
     /// The construct a branch or dispatch returns, with the block the walk
@@ -280,13 +282,18 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
 
         // Pre-visit every arm entry so one arm's walk cannot absorb another's;
         // an arm-to-arm transfer stays explicit instead. The switch owns only
-        // an entry that nothing emitted or claimed before it: an arm that
-        // targets earlier code (the enclosing loop's header, a shared tail, an
-        // entry a sibling arm already owns) is a transfer, resolved like any
-        // other, never a second copy of the block.
+        // an entry that nothing emitted, claimed, or placed after a labeled
+        // block before it: an arm that targets other code (the enclosing
+        // loop's header, a shared tail, an entry a sibling arm already owns, a
+        // merge node) is a transfer, resolved like any other, never a second
+        // copy of the block.
         let mut owned: BTreeSet<BlockId> = BTreeSet::new();
         for &target in case_targets.iter().chain(&default_target) {
-            if Some(target) != merge && allowed.contains(target) && !self.is_visited(target) {
+            if Some(target) != merge
+                && allowed.contains(target)
+                && !self.is_visited(target)
+                && !self.is_reserved(target)
+            {
                 self.visit(target);
                 owned.insert(target);
             }
@@ -372,8 +379,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             ArmWait::Nothing => self.start_switch_arm(arm),
             ArmWait::Walk => Next::Return(returned),
             ArmWait::Construct => {
-                let (node, next) = returned.into_construct();
-                arm.body.push(node);
+                let next = returned.append_to(&mut arm.body);
                 Self::continue_switch_arm(arm, next)
             }
             ArmWait::Rest => {
@@ -389,20 +395,10 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             // The arm transfers straight to the switch continuation.
             return Next::Return(Returned::Nodes(Vec::new()));
         }
-        if !arm.allowed.contains(target) {
-            // Beyond the enclosing bound. When that bound is a loop and the
-            // target is its follow or header, the transfer is a break or a
-            // continue, as it is for the arm of an `if`; anything else is an
-            // explicit jump.
-            let mut body = Vec::new();
-            match self.resolve_loop_transfer(target) {
-                Some(node) => body.push(node),
-                None => self.push_goto(&mut body, target, GotoReason::BoundaryEscape),
-            }
-            return Next::Return(Returned::Nodes(body));
-        }
         if !arm.entered {
-            // Earlier code owns the entry: a continue, a break, or a goto.
+            // Earlier code owns the entry, or the entry lies beyond the
+            // enclosing bound: a continue, a break, a goto, or code that only
+            // this arm enters.
             arm.awaiting = ArmWait::Walk;
             return Next::Call(Frame::Region(RegionWalk::new(
                 target,

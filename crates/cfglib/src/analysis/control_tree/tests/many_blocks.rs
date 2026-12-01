@@ -46,10 +46,11 @@ fn structure_and_cover(build: fn(usize) -> Cfg<DfInst>) -> StructuringReport {
 }
 
 /// A switch whose `count` arms each jump to one shared block that the switch
-/// has no merge at, so every arm names a block with `count` predecessors. The
-/// shared block and the default go on at one tail, which is the merge: were
-/// the default to leave the function instead, the arms would rejoin at the
-/// shared block beside it and jump nowhere.
+/// has no merge at, so every arm names a block with `count` predecessors and
+/// breaks out of the labeled block it follows. The shared block and the
+/// default go on at one tail, which is the merge: were the default to leave
+/// the function instead, the arms would rejoin at the shared block beside it
+/// and jump nowhere.
 fn jumps_into_one_block(count: usize) -> Cfg<DfInst> {
     let mut cfg = Cfg::new();
     let dispatch = cfg.entry();
@@ -85,28 +86,32 @@ fn arms_beside_a_diverging_default(count: usize) -> Cfg<DfInst> {
     cfg
 }
 
-/// A switch whose arms `x(i)` jump to the blocks `u(i)` and `u(i + 1)`, so no
-/// `u` has one predecessor: the walk leaves each of them for the sweep.
+/// A switch whose arms `x(i)` each jump to one shared tail and then to a
+/// block `u(i)` of their own. Only the first jump of a block is its flow, so
+/// no walk reaches a `u`, and the sweep emits each of them.
 fn swept_blocks(count: usize) -> Cfg<DfInst> {
     let mut cfg = Cfg::new();
     let dispatch = cfg.entry();
     cfg.block_mut(dispatch).push(df_ff("switch"));
     let other = new_block(&mut cfg);
-    let targets: Vec<BlockId> = (0..=count).map(|_| new_block(&mut cfg)).collect();
-    for index in 0..count {
+    let tail = new_block(&mut cfg);
+    for _ in 0..count {
         let arm = new_block(&mut cfg);
+        let target = new_block(&mut cfg);
         cfg.add_edge(dispatch, arm, EdgeKind::SwitchCase);
-        cfg.add_edge(arm, targets[index], EdgeKind::Jump);
-        cfg.add_edge(arm, targets[index + 1], EdgeKind::Jump);
+        cfg.add_edge(arm, tail, EdgeKind::Jump);
+        cfg.add_edge(arm, target, EdgeKind::Jump);
     }
     cfg.add_edge(dispatch, other, EdgeKind::Fallthrough);
+    cfg.add_edge(other, tail, EdgeKind::Fallthrough);
     cfg
 }
 
 /// A chain of `count` blocks, each protected by a region of its own whose
 /// catch pad no call unwinds into. The pad `p(i)` jumps to the blocks `d(i)`
-/// and `d(i + 1)`, which nothing else reaches: the sweep emits them for the
-/// gotos, in the order of their identities.
+/// and `d(i + 1)`, which nothing else reaches: the sweep emits each pad with
+/// the code its first jump reaches, and the code only a second jump reaches
+/// on its own.
 fn dead_pads(count: usize) -> Cfg<DfInst> {
     let mut cfg = Cfg::new();
     let entry = cfg.entry();
@@ -249,11 +254,7 @@ fn endless_loops_each_in_a_try(count: usize) -> Cfg<DfInst> {
 #[test]
 fn a_hundred_thousand_jumps_into_one_block_structure_in_linear_time() {
     let report = structure_and_cover(jumps_into_one_block);
-    assert!(
-        report.gotos.len() > BLOCKS / 2,
-        "the arms jump by goto: {}",
-        report.gotos.len()
-    );
+    assert!(report.is_fully_structured(), "{:?}", report.gotos.first());
 }
 
 #[test]
@@ -273,7 +274,7 @@ fn a_hundred_thousand_swept_blocks_are_emitted_in_linear_time() {
 }
 
 #[test]
-fn a_hundred_thousand_dead_pads_and_their_gotos_are_emitted_in_linear_time() {
+fn a_hundred_thousand_dead_pads_and_their_jump_targets_are_emitted_in_linear_time() {
     let report = structure_and_cover(dead_pads);
     assert_eq!(report.unstructured_regions, []);
     assert!(
