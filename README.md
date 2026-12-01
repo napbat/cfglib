@@ -535,7 +535,7 @@ and the minimal traits that they share (`FlowControl`, `InstrInfo`, `CfgView`,
 
 ## Adapting a language, IR, or existing graph
 
-For symbol, reference, value-flow, type-relation, import, or grammar graphs, store domain objects directly in `Graph<N, E>`, or in `KeyedGraph<K, N, E>` when the domain identities are sparse keys. Projects that already own adjacency lists can instead implement `GraphView` for their store, then use traversal, shortest-path, topological-sort, SCC, dominance, loop-detection, metrics, and pattern algorithms without migrating their data. Dense `u32` and `usize` handles work directly; custom handles implement `DenseId`.
+For symbol, reference, value-flow, type-relation, import, or grammar graphs, store domain objects directly in `Graph<N, E>`, or in `KeyedGraph<K, N, E>` when the domain identities are sparse keys. Projects that already own adjacency lists can instead implement `GraphView` for their store, then use traversal, topological-sort, SCC, dominance, loop-detection, and metrics algorithms without migrating their data. Dense `u32` and `usize` handles work directly; custom handles implement `DenseId`.
 
 For a control-flow adapter:
 
