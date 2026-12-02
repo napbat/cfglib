@@ -191,7 +191,7 @@ Before a merge, run every check with `mise run ci`:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings -D clippy::pedantic
 cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::pedantic
-cargo nextest run --workspace --all-features
+cargo nextest run --workspace --all-features --profile slow --run-ignored all
 cargo test --workspace --all-features --doc
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo check -p cfglib --all-features --target x86_64-unknown-none

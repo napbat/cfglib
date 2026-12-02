@@ -579,25 +579,32 @@ and swizzles, retains relative index expressions, classifies multi-result
 and UAV read-modify-write operations, and reports observable shader effects
 through its own effect vocabulary.
 
-The `tests/source-cfg.rs` integration test is the executable specification of
+The `tests/integration/source_cfg.rs` module is the executable specification of
 the source-language side: interned symbol variables, dominators, rendering,
 and goto wiring by label token.
 
-Every other target in `crates/cfglib/tests/` pins one public area through the
-crate facade only, the way a consumer calls it, and judges the library against
-a reference written in the test (a brute-force definition, an interpreter run
-before and after a transform, a round-trip law) rather than against the
-library's own logic. A directory target (`tests/<area>/main.rs`) holds the
-larger ones.
+Every other module of `crates/cfglib/tests/integration/` pins one public area
+through the crate facade only, the way a consumer calls it, and judges the
+library against a reference written in the test (a brute-force definition, an
+interpreter run before and after a transform, a round-trip law) rather than
+against the library's own logic. A larger area is a module with children
+(`tests/integration/<area>.rs` and `<area>/`). All modules build as one test
+binary, `integration`. Only a target that needs setup for the whole process has
+its own binary: `graph-reserve-allocation` and `scope-first-allocation` (a
+counting global allocator) and `no-std-facade` (`#![no_std]`).
 
-| Area | Targets |
+| Area | Modules |
 |---|---|
-| Graph store, tables, traversal | `graph-store`, `fanout-tables`, `open-search`, `graph-algorithms`, `tombstones` (every analysis on a store with removed slots, before and after `compact`) |
-| Control flow and exceptions | `control-tree`, `exception-regions`, `exception-models`, `address-cfg` |
-| Dataflow | `dataflow-solvers` |
-| Transforms and analyses | `transform-pipeline`, `cfg-analyses` |
-| IR contracts, each over its own toy dialect | `rtl-contract`, `mlil-contract` |
-| Formats | `text-dot`, `serde-round-trip` (needs `--features serde`), `no-std-facade` |
+| Graph store, tables, traversal | `graph_store`, `fanout_tables`, `open_search`, `graph_algorithms`, `tombstones` (every analysis on a store with removed slots, before and after `compact`) |
+| Control flow and exceptions | `control_tree`, `exception_regions`, `exception_models`, `address_cfg` |
+| Dataflow | `dataflow_solvers` |
+| Transforms and analyses | `transform_pipeline`, `cfg_analyses` |
+| IR contracts, each over its own toy dialect | `rtl_contract`, `mlil_contract` |
+| Formats | `text_dot`, `serde_round_trip` (needs `--features serde`) |
+
+The default nextest run samples the three longest exhaustive sweeps. The
+`slow` profile runs the full sweeps:
+`cargo nextest run --workspace --all-features --profile slow --run-ignored only`.
 
 ## Development
 
