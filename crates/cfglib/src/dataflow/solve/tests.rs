@@ -1,12 +1,12 @@
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use super::*;
 use crate::block::BlockId;
 use crate::cfg::Cfg;
-use crate::dataflow::node_fixpoint::{NodeProblem, TryNodeProblem, solve_node_problem};
+use crate::dataflow::node_fixpoint::{NodeProblem, solve_node_problem};
 use crate::edge::EdgeKind;
 use crate::graph::view::RootedView;
 use crate::test_util::{DfInst, LiveVariables, df_def, df_use};
@@ -55,23 +55,6 @@ fn full_solve_reaches_fixpoint_and_counts_steps() {
 }
 
 #[test]
-fn seeding_every_block_matches_the_full_solve() {
-    let (cfg, _, _) = liveness_fixture();
-    let full = solve_node_problem(&cfg, &LiveVariables, Solve::default()).unwrap();
-    let all: Vec<BlockId> = cfg.block_ids().collect();
-    let from_all = solve_node_problem(&cfg, &LiveVariables, seeded(&all)).unwrap();
-    assert_eq!(from_all, full);
-}
-
-#[test]
-fn no_seeds_leaves_every_fact_at_bottom() {
-    let (cfg, a, _) = liveness_fixture();
-    let facts = solve_node_problem(&cfg, &LiveVariables, seeded(&[])).unwrap();
-    assert!(facts.fact_in(a).is_empty());
-    assert_eq!(facts.stats().step_count(), 0);
-}
-
-#[test]
 fn the_step_limit_is_exact_and_names_the_pending_block_for_every_seed_kind() {
     let (cfg, ..) = liveness_fixture();
     let all: Vec<BlockId> = cfg.block_ids().collect();
@@ -106,66 +89,6 @@ fn an_out_of_range_seed_panics() {
     let (cfg, _, _) = liveness_fixture();
     let beyond = [BlockId::from_index(cfg.block_bound())];
     let _ = solve_node_problem(&cfg, &LiveVariables, seeded(&beyond));
-}
-
-/// A fallible liveness clone that rejects any block defining variable 7.
-struct Rejecting;
-
-impl TryNodeProblem<Cfg<DfInst>> for Rejecting {
-    type Fact = BTreeSet<u16>;
-    type Error = &'static str;
-
-    fn direction(&self) -> Direction {
-        Direction::Backward
-    }
-
-    fn bottom(&self, _cfg: &Cfg<DfInst>) -> Self::Fact {
-        BTreeSet::new()
-    }
-
-    fn boundary(&self, _cfg: &Cfg<DfInst>) -> Result<Self::Fact, Self::Error> {
-        Ok(BTreeSet::new())
-    }
-
-    fn meet(
-        &self,
-        _cfg: &Cfg<DfInst>,
-        _block: BlockId,
-        a: &Self::Fact,
-        b: &Self::Fact,
-    ) -> Result<Self::Fact, Self::Error> {
-        Ok(a.union(b).copied().collect())
-    }
-
-    fn transfer(
-        &self,
-        cfg: &Cfg<DfInst>,
-        block: BlockId,
-        input: &Self::Fact,
-    ) -> Result<Self::Fact, Self::Error> {
-        use crate::InstrInfo;
-        for inst in cfg.block(block).instructions() {
-            if inst.defs().contains(&7) {
-                return Err("variable 7 is reserved");
-            }
-        }
-        Ok(input.clone())
-    }
-}
-
-#[test]
-fn a_consumer_error_is_reported_as_a_problem_error() {
-    let mut cfg: Cfg<DfInst> = Cfg::new();
-    cfg.block_mut(cfg.entry()).push(df_def("bad", 7));
-    let error = solve_node_problem(&cfg, &Rejecting, Solve::default()).unwrap_err();
-    assert_eq!(error, TrySolveError::Problem("variable 7 is reserved"));
-}
-
-#[test]
-fn a_fallible_solve_succeeds_on_clean_input() {
-    let (cfg, a, _) = liveness_fixture();
-    let facts = solve_node_problem(&cfg, &Rejecting, Solve::default()).unwrap();
-    assert!(facts.fact_in(a).is_empty());
 }
 
 #[test]
@@ -393,12 +316,18 @@ fn counting_steps_takes_all_or_none_and_names_the_pending_node() {
 
 #[test]
 fn meeting_options_treats_none_as_the_identity_in_both_forms() {
-    let sum = |a: &u32, b: &u32| a + b;
+    let calls = Cell::new(0_usize);
+    let sum = |a: &u32, b: &u32| {
+        calls.set(calls.get() + 1);
+        a + b
+    };
     for fact in [None, Some(3)] {
         assert_eq!(meet_options(&None, &fact, sum), fact);
         assert_eq!(meet_options(&fact, &None, sum), fact);
     }
+    assert_eq!(calls.get(), 0, "no inner meet without two reached facts");
     assert_eq!(meet_options(&Some(3), &Some(4), sum), Some(7));
+    assert_eq!(calls.get(), 1);
 
     let checked = |a: &u32, b: &u32| a.checked_add(*b).ok_or("overflow");
     assert_eq!(

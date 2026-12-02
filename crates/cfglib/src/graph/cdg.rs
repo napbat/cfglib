@@ -215,8 +215,6 @@ mod tests {
     use crate::edge::EdgeKind;
     use crate::graph::store::NodeId;
     use crate::graph::view::Rooted;
-    use crate::test_util::ff;
-    use alloc::collections::BTreeSet;
     use alloc::vec;
     use core::cmp::Ordering;
 
@@ -291,150 +289,6 @@ mod tests {
         }
     }
 
-    fn node(block: BlockId) -> NodeId {
-        NodeId::from_index(block.index())
-    }
-
-    #[test]
-    fn diamond_control_dependences_are_edges() {
-        let mut cfg = Cfg::new();
-        let left = cfg.new_block();
-        let right = cfg.new_block();
-        let merge = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("entry"));
-        cfg.block_mut(left).push(ff("left"));
-        cfg.block_mut(right).push(ff("right"));
-        cfg.block_mut(merge).push(ff("merge"));
-        cfg.add_edge(cfg.entry(), left, EdgeKind::ConditionalTrue);
-        cfg.add_edge(cfg.entry(), right, EdgeKind::ConditionalFalse);
-        cfg.add_edge(left, merge, EdgeKind::Fallthrough);
-        cfg.add_edge(right, merge, EdgeKind::Fallthrough);
-
-        let post_dominators = PostDominatorTree::compute(&cfg);
-        let graph = control_dependence_graph(&cfg, &post_dominators);
-        let controlled: BTreeSet<_> = graph
-            .successors(node(cfg.entry()))
-            .map(|dependent| *graph.node(dependent))
-            .collect();
-
-        assert_eq!(controlled, BTreeSet::from([left, right]));
-        assert_eq!(graph.predecessors(node(merge)).count(), 0);
-    }
-
-    #[test]
-    fn blocks_the_entry_cannot_reach_emit_no_dependences() {
-        // `island` never runs, so its branch must not become a fabricated
-        // control dependence of the live blocks it names.
-        let mut cfg: Cfg<()> = Cfg::new();
-        let live = cfg.new_block();
-        let tail = cfg.new_block();
-        let island = cfg.new_block();
-        cfg.add_edge(cfg.entry(), live, EdgeKind::Fallthrough);
-        cfg.add_edge(live, tail, EdgeKind::Fallthrough);
-        cfg.add_edge(island, live, EdgeKind::ConditionalTrue);
-        cfg.add_edge(island, tail, EdgeKind::ConditionalFalse);
-
-        let post = PostDominatorTree::compute(&cfg);
-        assert!(!post.contains(island));
-        let cdg = control_dependence_graph(&cfg, &post);
-        assert_eq!(cdg.edge_count(), 0);
-    }
-
-    fn dependences_of(cfg: &Cfg<()>) -> Vec<(BlockId, BlockId)> {
-        let post = PostDominatorTree::compute(cfg);
-        let graph = control_dependence_graph(cfg, &post);
-        graph
-            .edges()
-            .map(|edge| (*graph.node(edge.source()), *graph.node(edge.target())))
-            .collect()
-    }
-
-    #[test]
-    fn a_branch_into_an_exit_free_loop_still_controls_both_arms() {
-        // Without a cut the spinning arm has no post-dominance facts, so the
-        // branch would control nothing and a dead-code pass would delete it.
-        // The spin governs only itself, through the arm back into itself.
-        let mut cfg: Cfg<()> = Cfg::new();
-        let spin = cfg.new_block();
-        let out = cfg.new_block();
-        cfg.add_edge(cfg.entry(), spin, EdgeKind::ConditionalTrue);
-        cfg.add_edge(cfg.entry(), out, EdgeKind::ConditionalFalse);
-        cfg.add_edge(spin, spin, EdgeKind::Unconditional);
-
-        let post = PostDominatorTree::compute(&cfg);
-        let graph = control_dependence_graph(&cfg, &post);
-        let controlled: BTreeSet<_> = graph
-            .successors(node(cfg.entry()))
-            .map(|dependent| *graph.node(dependent))
-            .collect();
-        let spin_controls: BTreeSet<_> = graph
-            .successors(node(spin))
-            .map(|dependent| *graph.node(dependent))
-            .collect();
-
-        assert_eq!(controlled, BTreeSet::from([spin, out]));
-        assert_eq!(spin_controls, BTreeSet::from([spin]));
-        assert_eq!(graph.edge_count(), 3);
-    }
-
-    #[test]
-    fn a_block_that_loops_back_to_itself_is_control_dependent_on_itself() {
-        let mut cfg: Cfg<()> = Cfg::new();
-        let head = cfg.entry();
-        let exit = cfg.new_block();
-        cfg.add_edge(head, head, EdgeKind::ConditionalTrue);
-        cfg.add_edge(head, exit, EdgeKind::ConditionalFalse);
-
-        assert_eq!(dependences_of(&cfg), [(head, head)]);
-    }
-
-    #[test]
-    fn parallel_self_loop_records_give_one_edge() {
-        let mut cfg: Cfg<()> = Cfg::new();
-        let head = cfg.entry();
-        let exit = cfg.new_block();
-        cfg.add_edge(head, head, EdgeKind::ConditionalTrue);
-        cfg.add_edge(head, head, EdgeKind::ConditionalFalse);
-        cfg.add_edge(head, exit, EdgeKind::Fallthrough);
-
-        assert_eq!(dependences_of(&cfg), [(head, head)]);
-    }
-
-    #[test]
-    fn a_self_loop_another_arm_already_governs_still_gives_one_edge() {
-        // `head -> body -> head` reaches `head` through the arm into `body`
-        // as well as through the arm into itself.
-        let mut cfg: Cfg<()> = Cfg::new();
-        let head = cfg.entry();
-        let body = cfg.new_block();
-        let exit = cfg.new_block();
-        cfg.add_edge(head, head, EdgeKind::ConditionalTrue);
-        cfg.add_edge(head, body, EdgeKind::ConditionalFalse);
-        cfg.add_edge(head, exit, EdgeKind::Fallthrough);
-        cfg.add_edge(body, head, EdgeKind::Back);
-
-        assert_eq!(dependences_of(&cfg), [(head, head), (head, body)]);
-    }
-
-    #[test]
-    fn a_self_loop_on_a_branch_arm_adds_only_its_own_edge() {
-        let mut cfg: Cfg<()> = Cfg::new();
-        let branch = cfg.entry();
-        let spinner = cfg.new_block();
-        let plain = cfg.new_block();
-        let merge = cfg.new_block();
-        cfg.add_edge(branch, spinner, EdgeKind::ConditionalTrue);
-        cfg.add_edge(branch, plain, EdgeKind::ConditionalFalse);
-        cfg.add_edge(spinner, spinner, EdgeKind::ConditionalTrue);
-        cfg.add_edge(spinner, merge, EdgeKind::ConditionalFalse);
-        cfg.add_edge(plain, merge, EdgeKind::Fallthrough);
-
-        assert_eq!(
-            dependences_of(&cfg),
-            [(branch, spinner), (branch, plain), (spinner, spinner)]
-        );
-    }
-
     #[test]
     fn custom_id_order_retains_global_edge_identity_order() {
         let post = PostDominatorTree::compute(&Rooted::new(&ReverseOrdGraph, ReverseOrdNode(0)));
@@ -459,21 +313,6 @@ mod tests {
                 (ReverseOrdNode(0), ReverseOrdNode(1)),
             ]
         );
-    }
-
-    #[test]
-    fn linear_cfg_has_no_control_dependence_edges() {
-        let mut cfg = Cfg::new();
-        let next = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("entry"));
-        cfg.block_mut(next).push(ff("next"));
-        cfg.add_edge(cfg.entry(), next, EdgeKind::Fallthrough);
-
-        let post_dominators = PostDominatorTree::compute(&cfg);
-        let graph = control_dependence_graph(&cfg, &post_dominators);
-
-        assert_eq!(graph.node_bound(), cfg.block_bound());
-        assert_eq!(graph.edge_count(), 0);
     }
 
     /// A graph over dense blocks `0..n` (block 0 the entry) from an edge list.

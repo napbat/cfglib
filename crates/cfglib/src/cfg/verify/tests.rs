@@ -6,37 +6,46 @@ use crate::graph::store::NodeOrder;
 use crate::test_util::ff;
 
 #[test]
-fn valid_cfg_passes() {
-    let mut cfg = Cfg::new();
-    let b = cfg.new_block();
-    cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-    cfg.block_mut(b).instructions_mut().push(ff("b"));
-    cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
+fn well_formed_shapes_pass() {
+    let empty = Cfg::new();
 
-    let result = verify(&cfg);
-    assert!(result.is_ok(), "valid CFG should pass: {:?}", result.errors);
-}
+    let mut single = Cfg::new();
+    single
+        .block_mut(single.entry())
+        .instructions_mut()
+        .push(ff("a"));
 
-#[test]
-fn single_block_cfg_passes() {
-    let mut cfg = Cfg::new();
-    cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-    assert!(verify(&cfg).is_ok());
-}
+    let mut line = Cfg::new();
+    let b = line.new_block();
+    line.block_mut(line.entry())
+        .instructions_mut()
+        .push(ff("a"));
+    line.block_mut(b).instructions_mut().push(ff("b"));
+    line.add_edge(line.entry(), b, EdgeKind::Fallthrough);
 
-#[test]
-fn diamond_cfg_passes() {
-    let mut cfg = Cfg::new();
-    let a = cfg.new_block();
-    let b = cfg.new_block();
-    let merge = cfg.new_block();
-    cfg.block_mut(cfg.entry()).instructions_mut().push(ff("e"));
-    cfg.add_edge(cfg.entry(), a, EdgeKind::ConditionalTrue);
-    cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
-    cfg.add_edge(a, merge, EdgeKind::Fallthrough);
-    cfg.add_edge(b, merge, EdgeKind::Fallthrough);
+    let mut diamond = Cfg::new();
+    let a = diamond.new_block();
+    let b = diamond.new_block();
+    let merge = diamond.new_block();
+    diamond
+        .block_mut(diamond.entry())
+        .instructions_mut()
+        .push(ff("e"));
+    diamond.add_edge(diamond.entry(), a, EdgeKind::ConditionalTrue);
+    diamond.add_edge(diamond.entry(), b, EdgeKind::ConditionalFalse);
+    diamond.add_edge(a, merge, EdgeKind::Fallthrough);
+    diamond.add_edge(b, merge, EdgeKind::Fallthrough);
 
-    assert!(verify(&cfg).is_ok());
+    for (id, cfg) in [
+        ("empty", empty),
+        ("single block", single),
+        ("line", line),
+        ("diamond", diamond),
+    ] {
+        let result = verify(&cfg);
+        assert!(result.is_ok(), "row {id}: {:?}", result.errors);
+        assert_eq!(result.error_count(), 0, "row {id}");
+    }
 }
 
 #[test]
@@ -135,13 +144,6 @@ fn a_diamond_missing_an_arm_survives_every_whole_graph_analysis() {
     cfg.compact(NodeOrder::Insertion);
     assert_eq!(cfg.block_bound(), cfg.block_count());
     assert!(verify(&cfg).is_ok());
-}
-
-#[test]
-fn verify_error_count() {
-    let cfg: Cfg<crate::test_util::MockInst> = Cfg::new();
-    let result = verify(&cfg);
-    assert_eq!(result.error_count(), 0);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

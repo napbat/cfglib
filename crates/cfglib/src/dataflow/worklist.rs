@@ -244,22 +244,15 @@ mod tests {
     }
 
     #[test]
-    fn an_insert_below_the_cursor_pops_next() {
+    fn an_insert_below_the_cursor_pops_next_and_a_popped_index_can_be_queued_again() {
         let mut worklist = Worklist::of(200, [5, 150]);
         assert_eq!(worklist.pop_first(), Some(5));
         assert_eq!(worklist.pop_first(), Some(150));
         worklist.insert(70);
         worklist.insert(2);
+        assert_eq!(worklist.pop_first(), Some(2));
+        worklist.insert(2);
         assert_eq!(drain(worklist), [2, 70]);
-    }
-
-    #[test]
-    fn a_popped_index_can_be_queued_again() {
-        let mut worklist = Worklist::of(10, [4]);
-        assert_eq!(worklist.pop_first(), Some(4));
-        worklist.insert(4);
-        assert_eq!(worklist.pop_first(), Some(4));
-        assert_eq!(worklist.pop_first(), None);
     }
 
     #[test]

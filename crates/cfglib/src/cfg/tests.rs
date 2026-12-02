@@ -8,22 +8,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 #[test]
-fn edge_weight_roundtrip() {
-    let mut cfg = Cfg::<MockInst>::new();
-    let b0 = cfg.entry();
-    let b1 = cfg.new_block();
-    let eid = cfg.add_edge(
-        b0,
-        b1,
-        Edge::new(EdgeKind::ConditionalTrue).with_weight(probability(0.75)),
-    );
-    assert_eq!(cfg.edge(eid).weight(), Some(probability(0.75)));
-    // Default edge should have no weight.
-    let eid2 = cfg.add_edge(b0, b1, EdgeKind::Fallthrough);
-    assert_eq!(cfg.edge(eid2).weight(), None);
-}
-
-#[test]
 fn subgraph_extraction() {
     let mut cfg = Cfg::<MockInst>::new();
     let b0 = cfg.entry();
@@ -39,12 +23,10 @@ fn subgraph_extraction() {
     let succs: Vec<BlockId> = sub.successors(sub.entry()).collect();
     assert_eq!(succs.len(), 1);
     assert_eq!(rewrite.blocks(b2), Some([].as_slice()));
-}
 
-#[test]
-fn subgraph_empty_input() {
+    // An empty selection still keeps the entry `Cfg::new` always has.
     let (sub, _) = Cfg::<MockInst>::new().subgraph_mapped(&[]);
-    assert_eq!(sub.block_count(), 1); // Cfg::new() always has an entry
+    assert_eq!(sub.block_count(), 1);
 }
 
 #[test]

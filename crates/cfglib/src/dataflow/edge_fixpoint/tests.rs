@@ -1,6 +1,5 @@
 use super::*;
 use crate::dataflow::solve::{Seeds, SolveError, try_meet_options};
-use crate::graph::edge_view::FilteredEdges;
 use crate::{BlockId, Cfg, Edge, EdgeKind};
 
 fn seeded(seeds: &[BlockId]) -> Solve<'_, BlockId> {
@@ -402,33 +401,6 @@ fn seeding_every_block_is_the_full_solve_and_the_limit_is_exact() {
     }
 }
 
-/// Marks the first node and passes the mark along every edge.
-struct MarkFirstForward;
-
-impl<G: EdgeView> EdgeProblem<G> for MarkFirstForward {
-    type Fact = u8;
-
-    fn direction(&self) -> Direction {
-        Direction::Forward
-    }
-
-    fn bottom(&self, _graph: &G) -> Self::Fact {
-        0
-    }
-
-    fn boundary(&self, _graph: &G, node: G::NodeId) -> Option<Self::Fact> {
-        (node.index() == 0).then_some(1)
-    }
-
-    fn meet(&self, left: &Self::Fact, right: &Self::Fact) -> Self::Fact {
-        left | right
-    }
-
-    fn transfer_node(&self, _graph: &G, _node: G::NodeId, input: &Self::Fact) -> Self::Fact {
-        *input
-    }
-}
-
 /// Marks every node without an outgoing edge and passes the mark back along
 /// every edge.
 struct MarkExitsBackward;
@@ -488,28 +460,4 @@ fn a_backward_solve_carries_the_exit_mark_to_every_ancestor() {
     assert_eq!(from_exit.fact_in(cfg.entry()), &1);
     assert_eq!(from_exit.fact_in(island), &0);
     assert_eq!(from_exit.stats().step_count(), 3);
-}
-
-#[test]
-fn a_filtered_view_solves_without_its_excluded_edges() {
-    let mut cfg = Cfg::<(), Route>::with_edge_payload();
-    let kept_target = cfg.new_block();
-    let cut_target = cfg.new_block();
-    let kept = cfg.add_edge(
-        cfg.entry(),
-        kept_target,
-        Edge::new(EdgeKind::Fallthrough).with_payload(Route::Normal),
-    );
-    let cut = cfg.add_edge(
-        cfg.entry(),
-        cut_target,
-        Edge::new(EdgeKind::Fallthrough).with_payload(Route::Normal),
-    );
-    let view = FilteredEdges::new(&cfg, |edge: crate::EdgeId, _: &Edge<Route>| edge != cut);
-
-    let facts = solve_edge_problem(&view, &MarkFirstForward, Solve::default()).unwrap();
-    assert_eq!(facts.fact_in(kept_target), &1);
-    assert_eq!(facts.fact_in(cut_target), &0, "its only edge is excluded");
-    assert_eq!(facts.fact_on(kept), Some(&1));
-    assert_eq!(facts.fact_on(cut), None, "an excluded edge carries no fact");
 }

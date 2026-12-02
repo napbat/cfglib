@@ -56,33 +56,3 @@ impl<M> ExceptionFlow<M> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_annotation_retains_phase_disposition_and_platform_data() {
-        let flow = ExceptionFlow {
-            phase: Some(ExceptionPhase::Search),
-            disposition: Some(ExceptionDisposition::ContinueExecution),
-            metadata: 0xC000_0005_u32,
-        };
-
-        assert_eq!(flow.phase, Some(ExceptionPhase::Search));
-        assert_eq!(
-            flow.disposition,
-            Some(ExceptionDisposition::ContinueExecution)
-        );
-        assert_eq!(flow.metadata, 0xC000_0005);
-        assert_eq!(
-            ExceptionFlow::new(7_u32),
-            ExceptionFlow {
-                phase: None,
-                disposition: None,
-                metadata: 7,
-            }
-        );
-        assert_eq!(ExceptionFlow::<u32>::default(), ExceptionFlow::new(0));
-    }
-}

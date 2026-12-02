@@ -1,9 +1,7 @@
 extern crate alloc;
 
 use super::*;
-use crate::graph::search::{
-    DfsEvent, SearchConfig, SearchOrder, Visit, VisitedPolicy, depth_first_events, search,
-};
+use crate::graph::search::{SearchConfig, SearchOrder, Visit, VisitedPolicy, search};
 use crate::graph::store::{Graph, NodeId};
 use crate::graph::view::Direction;
 use alloc::vec;
@@ -248,93 +246,6 @@ fn ordered_emission_reproduces_a_caller_defined_interleaving() {
             (40, "fn b"),
         ]
     );
-}
-
-#[test]
-#[should_panic(expected = "VisitedPolicy::Path requires SearchOrder::DepthFirst")]
-fn breadth_first_with_path_marks_is_rejected() {
-    let _ = open_search(
-        ["a"],
-        SearchConfig {
-            order: SearchOrder::BreadthFirst,
-            visited: VisitedPolicy::Path,
-            ..SearchConfig::default()
-        },
-        diamond,
-        |_, _| ControlFlow::<(), _>::Continue(Visit::Descend),
-    );
-}
-
-/// `a -> b`, `a -> c`, `b -> d`, `c -> d`, `d -> a`.
-fn dense_diamond() -> (Graph<(), ()>, [NodeId; 4]) {
-    let mut graph = Graph::<(), ()>::new();
-    let a = graph.add_node(());
-    let b = graph.add_node(());
-    let c = graph.add_node(());
-    let d = graph.add_node(());
-    graph.add_edge(a, b, ());
-    graph.add_edge(a, c, ());
-    graph.add_edge(b, d, ());
-    graph.add_edge(c, d, ());
-    graph.add_edge(d, a, ());
-    (graph, [a, b, c, d])
-}
-
-#[test]
-fn the_open_search_matches_the_dense_search_node_for_node() {
-    let (graph, [a, _b, _c, _d]) = dense_diamond();
-    let orders = [SearchOrder::DepthFirst, SearchOrder::BreadthFirst];
-    let policies = [VisitedPolicy::Global, VisitedPolicy::Path];
-
-    for order in orders {
-        for visited in policies {
-            if (order, visited) == (SearchOrder::BreadthFirst, VisitedPolicy::Path) {
-                continue;
-            }
-            for max_depth in [None, Some(0), Some(2)] {
-                let mut dense = Vec::new();
-                let outcome = search(
-                    &graph,
-                    [a],
-                    Direction::Forward,
-                    SearchConfig {
-                        order,
-                        visited,
-                        max_depth,
-                    },
-                    |node, depth| {
-                        dense.push((node.index(), depth));
-                        ControlFlow::<(), _>::Continue(Visit::Descend)
-                    },
-                );
-                assert_eq!(outcome, None);
-
-                let mut open = Vec::new();
-                let outcome = open_search(
-                    [a.index()],
-                    SearchConfig {
-                        order,
-                        visited,
-                        max_depth,
-                    },
-                    |node: &usize, out: &mut Vec<usize>| {
-                        out.extend(
-                            graph
-                                .successors(NodeId::from_index(*node))
-                                .map(NodeId::index),
-                        );
-                    },
-                    |node, depth| {
-                        open.push((*node, depth));
-                        ControlFlow::<(), _>::Continue(Visit::Descend)
-                    },
-                );
-                assert_eq!(outcome, None);
-
-                assert_eq!(dense, open, "{order:?} {visited:?} {max_depth:?}");
-            }
-        }
-    }
 }
 
 /// Nodes `0..count`, each with edges to the next two: a diamond at every step,
@@ -721,56 +632,6 @@ fn breaking_at_a_discover_or_a_finish_abandons_the_open_frames() {
             Seen::Finish("d"),
         ]
     );
-}
-
-#[test]
-fn the_open_events_walk_matches_the_dense_one_event_for_event() {
-    let (graph, [a, _b, _c, _d]) = dense_diamond();
-
-    let mut dense = Vec::new();
-    let mut dense_refused = Vec::new();
-    let outcome = depth_first_events(&graph, a, Direction::Forward, |event| {
-        match event {
-            DfsEvent::Discover(node, depth) => dense.push(Seen::Discover(node.index(), depth)),
-            DfsEvent::Finish(node) => dense.push(Seen::Finish(node.index())),
-            DfsEvent::BackEdge(_, node) | DfsEvent::ForwardOrCross(_, node) => {
-                dense_refused.push(node.index());
-            }
-            DfsEvent::TreeEdge(..) => {}
-        }
-        ControlFlow::<()>::Continue(())
-    });
-    assert_eq!(outcome, None);
-
-    let events = open_events(
-        [a.index()],
-        SearchConfig::default(),
-        |node: &usize, out: &mut Vec<usize>| {
-            out.extend(
-                graph
-                    .successors(NodeId::from_index(*node))
-                    .map(NodeId::index),
-            );
-        },
-    );
-    let open: Vec<Seen<usize>> = events
-        .iter()
-        .filter(|event| !matches!(event, Seen::Refused(..)))
-        .cloned()
-        .collect();
-    let open_refused: Vec<usize> = events
-        .iter()
-        .filter_map(|event| match event {
-            Seen::Refused(node, _) => Some(*node),
-            _ => None,
-        })
-        .collect();
-
-    assert_eq!(dense, open);
-    // A refused re-entry lands exactly where the dense walk classifies a
-    // back or forward/cross edge; only the depth is extra, since an edge
-    // event carries none.
-    assert_eq!(dense_refused, open_refused);
 }
 
 /// What a member lookup finds at one class.

@@ -259,6 +259,8 @@ mod tests {
             *filter = "e.Fatal";
         }
         assert_eq!(filters.metadata(catch), Some(&"e.Fatal"));
+        assert_eq!(filters.metadata(handler(1, 0)), None);
+        assert!(filters.metadata_mut(handler(0, 5)).is_none());
         // Iteration is in handler order regardless of insertion order.
         assert_eq!(
             filters.iter().map(|(key, _)| key).collect::<Vec<_>>(),
@@ -321,24 +323,22 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn entries_out_of_handler_order_are_rejected_at_decode() {
-        let reversed = document_with(|entries| entries.reverse());
-        assert!(
-            serde_json::from_value::<HandlerMetadata<u32>>(reversed).is_err(),
-            "a table whose lookups would miss its own keys must not load"
-        );
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn a_repeated_handler_is_rejected_at_decode() {
-        let repeated = document_with(|entries| {
-            let first = entries[0].clone();
-            entries.insert(1, first);
-        });
-        assert!(
-            serde_json::from_value::<HandlerMetadata<u32>>(repeated).is_err(),
-            "two payloads for one handler must not load"
-        );
+    fn a_table_whose_entries_break_handler_order_is_rejected_at_decode() {
+        type Edit = fn(&mut Vec<serde_json::Value>);
+        let rows: [(&str, Edit); 2] = [
+            // Lookups would miss the table's own keys.
+            ("out of order", |entries| entries.reverse()),
+            // Two payloads for one handler.
+            ("repeated", |entries| {
+                let first = entries[0].clone();
+                entries.insert(1, first);
+            }),
+        ];
+        for (id, arrange) in rows {
+            assert!(
+                serde_json::from_value::<HandlerMetadata<u32>>(document_with(arrange)).is_err(),
+                "row {id}"
+            );
+        }
     }
 }

@@ -119,10 +119,6 @@ impl Observations {
         if let Some(answer) = self.decide(source, target) {
             return answer;
         }
-        #[cfg(test)]
-        {
-            scratch.coverage.searched += 1;
-        }
         self.search(source, target, scratch)
     }
 

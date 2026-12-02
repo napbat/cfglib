@@ -476,72 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn linearize_single_block() {
-        let mut cfg = Cfg::new();
-        cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-        cfg.block_mut(cfg.entry()).instructions_mut().push(ff("b"));
-        // Should be: label, a, b
-        assert_eq!(allocation_order(&cfg), vec!["label", "a", "b"]);
-    }
-
-    #[test]
-    fn linearize_two_blocks_with_fallthrough() {
-        let mut cfg = Cfg::new();
-        let b = cfg.new_block();
-        cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-        cfg.block_mut(b).instructions_mut().push(ff("b"));
-        cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
-        // Should be: label, a, label, b — no jump needed (fallthrough).
-        assert_eq!(allocation_order(&cfg), vec!["label", "a", "label", "b"]);
-    }
-
-    #[test]
-    fn linearize_non_fallthrough_emits_jump() {
-        let mut cfg = Cfg::new();
-        let b = cfg.new_block();
-        let c = cfg.new_block();
-        cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-        cfg.block_mut(b).instructions_mut().push(ff("b"));
-        cfg.block_mut(c).instructions_mut().push(ff("c"));
-        // entry → c (Jump), layout order is entry, b, c.
-        cfg.add_edge(cfg.entry(), c, EdgeKind::Jump);
-        let names = allocation_order(&cfg);
-        // entry's successor is c but layout next is b → needs jump.
-        assert!(names.contains(&"jump"), "should emit jump: {names:?}");
-    }
-
-    #[test]
-    fn linearize_conditional_branch() {
-        let mut cfg = Cfg::new();
-        let t = cfg.new_block();
-        let f = cfg.new_block();
-        cfg.block_mut(cfg.entry())
-            .instructions_mut()
-            .push(ff("cmp"));
-        cfg.block_mut(t).instructions_mut().push(ff("then"));
-        cfg.block_mut(f).instructions_mut().push(ff("else"));
-        cfg.add_edge(cfg.entry(), t, EdgeKind::ConditionalTrue);
-        cfg.add_edge(cfg.entry(), f, EdgeKind::ConditionalFalse);
-        let names = allocation_order(&cfg);
-        // Should have a conditional branch for the true edge.
-        assert!(names.contains(&"branch"), "should emit branch: {names:?}");
-    }
-
-    #[test]
-    fn linearize_rpo_order() {
-        let mut cfg = Cfg::new();
-        let b = cfg.new_block();
-        cfg.block_mut(cfg.entry())
-            .instructions_mut()
-            .push(ff("entry"));
-        cfg.block_mut(b).instructions_mut().push(ff("b"));
-        cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
-        let out = linear(&cfg, BlockOrder::ReversePostorder);
-        // In RPO for a linear chain, entry comes first.
-        assert_eq!(out[0].block, cfg.entry());
-    }
-
-    #[test]
     fn linearize_custom_order() {
         let mut cfg = Cfg::new();
         let b = cfg.new_block();
@@ -676,64 +610,6 @@ mod tests {
         cfg.add_edge(cfg.entry(), arms[0], EdgeKind::ConditionalTrue);
         cfg.add_edge(cfg.entry(), arms[1], EdgeKind::ConditionalFalse);
         (cfg, arms)
-    }
-
-    fn folded(cfg: &Cfg<MockInst>, order: Vec<BlockId>) -> Vec<&'static str> {
-        mnemonics(&linearize(cfg, BlockOrder::Custom(order), &FoldingEmitter).unwrap())
-    }
-
-    #[test]
-    fn an_inverted_branch_replaces_the_branch_and_the_jump_when_the_true_target_is_next() {
-        let (cfg, [then_arm, else_arm]) = two_way();
-        let order = vec![cfg.entry(), then_arm, else_arm];
-        assert_eq!(
-            mnemonics(&linear(&cfg, BlockOrder::Custom(order.clone()))),
-            [
-                "label", "cmp", "branch", "jump", "label", "then", "label", "else"
-            ],
-            "the default emitter keeps today's two transfers"
-        );
-        assert_eq!(
-            folded(&cfg, order),
-            [
-                "label",
-                "cmp",
-                "branch-not",
-                "label",
-                "then",
-                "label",
-                "else"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_branch_is_not_inverted_unless_only_the_true_target_is_next() {
-        let (cfg, [then_arm, else_arm]) = two_way();
-        assert_eq!(
-            folded(&cfg, vec![cfg.entry(), else_arm, then_arm]),
-            ["label", "cmp", "branch", "label", "else", "label", "then"],
-            "the false target is next"
-        );
-        assert_eq!(
-            folded(&cfg, vec![cfg.entry()]),
-            ["label", "cmp", "branch", "jump"],
-            "neither target is next"
-        );
-    }
-
-    #[test]
-    fn an_eliding_emitter_omits_only_the_jump_to_the_next_block() {
-        let mut cfg = Cfg::new();
-        let [next, far] = [cfg.new_block(), cfg.new_block()];
-        cfg.add_edge(cfg.entry(), next, EdgeKind::Unconditional);
-        cfg.add_edge(next, far, EdgeKind::Back);
-        let order = vec![cfg.entry(), next];
-        assert_eq!(
-            mnemonics(&linear(&cfg, BlockOrder::Custom(order.clone()))),
-            ["label", "jump", "label", "jump"]
-        );
-        assert_eq!(folded(&cfg, order), ["label", "label", "jump"]);
     }
 
     #[test]

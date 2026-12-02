@@ -3,7 +3,6 @@ extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
-use std::println;
 
 use super::{ReachIndex, ReachIndexConfig, ReachScratch};
 use crate::graph::store::{Graph, NodeId};
@@ -165,37 +164,6 @@ fn branchy(nodes: usize) -> Graph<(), ()> {
         graph.add_edge(ids[index], ids[index - 16], ());
     }
     graph
-}
-
-/// The call-graph fixture of the reach index benchmarks: a quarter of the
-/// functions are leaves, the others call two functions at most 64 ahead, and
-/// every 32nd also calls one at most 8 back.
-fn bench_call_graph(functions: usize) -> Graph<(), ()> {
-    let mut graph = Graph::new();
-    let ids: Vec<NodeId> = (0..functions).map(|_| graph.add_node(())).collect();
-    for caller in 0..functions {
-        if spread(4 * caller).is_multiple_of(4) {
-            continue;
-        }
-        for call in 1..=2 {
-            let callee = caller + 1 + spread(4 * caller + call) % 64;
-            if callee < functions {
-                graph.add_edge(ids[caller], ids[callee], ());
-            }
-        }
-        if caller % 32 == 31 {
-            let callee = caller - 1 - spread(4 * caller + 3) % 8;
-            graph.add_edge(ids[caller], ids[callee], ());
-        }
-    }
-    graph
-}
-
-/// The benchmarks' multiplicative hash of `value`, its top 24 bits.
-fn spread(value: usize) -> usize {
-    let value = u64::try_from(value).expect("a fixture index fits in u64");
-    usize::try_from(value.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40)
-        .expect("a 24-bit hash fits in usize")
 }
 
 /// Remove about `percent` of the nodes, leaving their slots empty.
@@ -447,52 +415,4 @@ fn a_node_beyond_the_bound_panics() {
 fn more_than_64_supportive_components_panic() {
     let graph = branchy(8);
     let _ = ReachIndex::compute(&graph, config(2, 65, None));
-}
-
-/// Prints, per fixture, the share of queries answered without the fallback
-/// search and the chain count of the exact mode (`None` past 1,024 chains).
-/// A report, not a contract: nothing here is asserted.
-#[test]
-fn report_how_many_queries_skip_the_search() {
-    const NODES: usize = 10_000;
-    let mut rng = Rng::new(1);
-    let fixtures = [
-        ("bench branchy_graph(1_024)", branchy(1_024)),
-        ("bench call graph(2_048)", bench_call_graph(2_048)),
-        ("structured(10_000)", structured(&mut rng, NODES)),
-        (
-            "forward_biased(10_000, 20_000)",
-            forward_biased(&mut rng, NODES, 2 * NODES),
-        ),
-        ("uniform(10_000, 10_000)", uniform(&mut rng, NODES, NODES)),
-    ];
-    for (name, graph) in &fixtures {
-        let live: Vec<NodeId> = graph.node_ids().collect();
-        let pairs: Vec<(NodeId, NodeId)> = (0..10_000)
-            .map(|_| (live[rng.below(live.len())], live[rng.below(live.len())]))
-            .collect();
-        for config in [
-            ReachIndexConfig::new(),
-            config(0, 0, None),
-            config(4, 64, None),
-        ] {
-            let index = ReachIndex::compute(graph, config);
-            let mut scratch = ReachScratch::default();
-            for &(source, target) in &pairs {
-                let _ = index.reaches_in(&mut scratch, source, target);
-            }
-            let coverage = scratch.coverage;
-            println!(
-                "{name}: orders {}, supportive {}: {} of {} queries ({:.1}%) without the search",
-                config.orders,
-                config.supportive,
-                coverage.queries - coverage.searched,
-                coverage.queries,
-                crate::usize_to_f64(coverage.queries - coverage.searched) * 100.0
-                    / crate::usize_to_f64(coverage.queries),
-            );
-        }
-        let exact = ReachIndex::compute(graph, config(2, 32, Some(1_024)));
-        println!("{name}: exact mode chain count {:?}", exact.chain_count());
-    }
 }

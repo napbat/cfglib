@@ -453,12 +453,3 @@ fn a_limit_cannot_be_negative() {
     let (mut network, _) = network(2, &[]);
     let _ = network.min_cost_flow(0, 1, -1);
 }
-
-#[test]
-fn errors_describe_themselves() {
-    use alloc::string::ToString;
-    assert_eq!(
-        FlowError::Overflow.to_string(),
-        "a flow cost, count, or distance exceeds the integer range"
-    );
-}

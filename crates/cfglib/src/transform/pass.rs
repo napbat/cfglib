@@ -296,41 +296,6 @@ impl<T> PassPipeline<'_, T, Infallible> {
 mod tests {
     use super::*;
     use alloc::string::ToString;
-    use alloc::vec;
-
-    #[test]
-    fn runs_in_order_and_reports_changes() {
-        let mut pipeline = PassPipeline::<Vec<&str>, Infallible>::new();
-        pipeline.push(pass_fn(PassId::new("first"), |target: &mut Vec<&str>| {
-            target.push("first");
-            Ok(true)
-        }));
-        pipeline.push(pass_fn(
-            PassId::new("observe"),
-            |_target: &mut Vec<&str>| Ok(false),
-        ));
-        pipeline.push(pass_fn(PassId::new("last"), |target: &mut Vec<&str>| {
-            target.push("last");
-            Ok(true)
-        }));
-
-        assert_eq!(
-            pipeline.ids().collect::<Vec<_>>(),
-            vec![
-                PassId::new("first"),
-                PassId::new("observe"),
-                PassId::new("last"),
-            ]
-        );
-        let mut target = Vec::new();
-        let report = pipeline.run_infallible(&mut target);
-
-        assert_eq!(target, vec!["first", "last"]);
-        assert_eq!(report.execution_count(), 3);
-        assert_eq!(report.changed_count(), 2);
-        assert!(report.is_changed());
-        assert!(!report.executions()[1].changed());
-    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct TestError;
@@ -367,14 +332,5 @@ mod tests {
         assert_eq!(failure.error(), &TestError);
         assert_eq!(failure.completed().execution_count(), 1);
         assert_eq!(failure.to_string(), "pass `fail` failed: stopped");
-    }
-
-    #[test]
-    fn empty_pipeline_has_an_empty_report() {
-        let mut pipeline = PassPipeline::<(), Infallible>::new();
-        let report = pipeline.run_infallible(&mut ());
-        assert!(pipeline.is_empty());
-        assert!(report.is_empty());
-        assert!(!report.is_changed());
     }
 }

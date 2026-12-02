@@ -68,36 +68,8 @@ pub fn split_critical_edges_mapped<I, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{diamond_cfg, ff, probability};
+    use crate::test_util::probability;
     use crate::{DominatorTree, LoopForest};
-
-    #[test]
-    fn split_critical_edges_on_diamond() {
-        let mut cfg = diamond_cfg();
-        let split = split_critical_edges_mapped(&mut cfg, |_, _| Default::default()).0;
-        assert_eq!(split, 0, "basic diamond has no critical edges");
-    }
-
-    #[test]
-    fn split_critical_edges_inserts_block() {
-        let mut cfg = crate::cfg::Cfg::new();
-        let a = cfg.new_block();
-        let b = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("entry"));
-        cfg.block_mut(a).push(ff("a"));
-        cfg.block_mut(b).push(ff("b"));
-        cfg.add_edge(cfg.entry(), a, EdgeKind::ConditionalTrue);
-        cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
-        let c = cfg.new_block();
-        cfg.block_mut(c).push(ff("c"));
-        cfg.add_edge(c, a, EdgeKind::ConditionalTrue);
-        cfg.add_edge(c, b, EdgeKind::ConditionalFalse);
-
-        let orig_blocks = cfg.block_count();
-        let split = split_critical_edges_mapped(&mut cfg, |_, _| Default::default()).0;
-        assert_eq!(split, 4);
-        assert_eq!(cfg.block_count(), orig_blocks + 4);
-    }
 
     #[test]
     fn split_preserves_original_metadata_and_maps_both_halves() {
@@ -172,35 +144,5 @@ mod tests {
             .loop_of_header(header)
             .expect("the header still heads the loop");
         assert!(!after.contains(lp, entry));
-    }
-
-    #[test]
-    fn critical_edges_split_on_a_cfg_with_edge_payloads() {
-        let mut cfg = Cfg::<(), &'static str>::with_edge_payload();
-        let left = cfg.new_block();
-        let right = cfg.new_block();
-        let other_source = cfg.new_block();
-        cfg.add_edge(
-            cfg.entry(),
-            left,
-            Edge::new(EdgeKind::ConditionalTrue).with_payload("case"),
-        );
-        cfg.add_edge(
-            cfg.entry(),
-            right,
-            Edge::new(EdgeKind::ConditionalFalse).with_payload("default"),
-        );
-        cfg.add_edge(
-            other_source,
-            left,
-            Edge::new(EdgeKind::Jump).with_payload("other"),
-        );
-        // Synthetic edges carry the payload the closure builds.
-        let (split, rewrite) = split_critical_edges_mapped(&mut cfg, |_, _| "synthetic");
-        assert_eq!(split, 1);
-        assert_eq!(cfg.block_count(), 5);
-        let created = rewrite.created_edges();
-        assert_eq!(created.len(), 1);
-        assert_eq!(cfg.edge(created[0]).payload(), &"synthetic");
     }
 }

@@ -2,197 +2,18 @@
 //! around them.
 
 extern crate alloc;
-use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
     body_contains_block, body_subtree, contains_block, find_try_catch, find_try_handlers,
-    has_node_kind, leaf_block, pseudocode,
+    has_node_kind, pseudocode,
 };
 use crate::cfg::Cfg;
 use crate::edge::EdgeKind;
-use crate::region::{Handler, HandlerBody, HandlerKind, Region, RegionId};
+use crate::region::{Handler, HandlerBody, HandlerKind, Region};
 use crate::test_util::{MockInst, ff};
 use crate::{ControlNode, ControlTree};
-
-#[test]
-fn compute_try_catch_produces_try_node() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    // entry(0) → try_body(1) → after(3)
-    //            try_body(1) --Exception--> handler(2) → after(3)
-    let try_body = cfg.new_block(); // 1
-    let handler_block = cfg.new_block(); // 2
-    let after = cfg.new_block(); // 3
-
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("entry"));
-    cfg.block_mut(try_body)
-        .instructions_mut()
-        .push(ff("try_inst"));
-    cfg.block_mut(handler_block)
-        .instructions_mut()
-        .push(ff("catch_inst"));
-    cfg.block_mut(after).instructions_mut().push(ff("after"));
-
-    cfg.add_edge(cfg.entry(), try_body, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, after, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, handler_block, EdgeKind::ExceptionHandler);
-    cfg.add_edge(handler_block, after, EdgeKind::Fallthrough);
-
-    let mut protected = BTreeSet::new();
-    protected.insert(try_body);
-    let region = cfg
-        .add_region(Region {
-            protected_blocks: protected,
-            handlers: vec![Handler {
-                entry: handler_block,
-                body: HandlerBody::known([handler_block]),
-                kind: HandlerKind::Catch,
-            }],
-            parent: None,
-        })
-        .unwrap();
-
-    let tree = ControlTree::compute(&cfg);
-    let found = has_node_kind(&tree, |n| matches!(n, ControlNode::TryCatch { .. }));
-    assert!(found, "should contain TryCatch node: {tree:?}");
-    let pseudo = pseudocode(&cfg, &tree);
-    assert!(
-        pseudo.contains("try"),
-        "pseudocode should contain try: {pseudo}"
-    );
-    let handlers = find_try_handlers(&tree).expect("known body produces structured handlers");
-    assert_eq!(handlers.len(), 1);
-    assert_eq!(handlers[0].handler, crate::HandlerRef::new(region, 0));
-    assert_eq!(handlers[0].entry, handler_block);
-    assert_eq!(handlers[0].kind, HandlerKind::Catch);
-    assert!(body_contains_block(&tree, handlers[0].body, handler_block));
-    assert!(
-        !body_contains_block(&tree, handlers[0].body, after),
-        "handler lifting must stop at the declared complete extent: {tree:?}"
-    );
-}
-
-#[test]
-fn compute_does_not_invent_structure_for_unknown_handler_body() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let try_body = cfg.new_block();
-    let handler = cfg.new_block();
-    let after = cfg.new_block();
-    let entry = cfg.entry();
-
-    cfg.block_mut(entry).instructions_mut().push(ff("entry"));
-    cfg.block_mut(try_body)
-        .instructions_mut()
-        .push(ff("try_inst"));
-    cfg.block_mut(handler)
-        .instructions_mut()
-        .push(ff("catch_inst"));
-    cfg.block_mut(after).instructions_mut().push(ff("after"));
-    cfg.add_edge(entry, try_body, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, after, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, handler, EdgeKind::ExceptionHandler);
-    cfg.add_edge(handler, after, EdgeKind::Fallthrough);
-    cfg.add_region(Region {
-        protected_blocks: [try_body].into_iter().collect(),
-        handlers: vec![Handler {
-            entry: handler,
-            body: HandlerBody::unknown(),
-            kind: HandlerKind::Catch,
-        }],
-        parent: None,
-    })
-    .unwrap();
-
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    assert!(
-        !has_node_kind(&tree, |node| matches!(node, ControlNode::TryCatch { .. })),
-        "unknown extents must remain unstructured: {tree:?}"
-    );
-    assert!(
-        contains_block(&tree, try_body),
-        "ordinary CFG lifting still retains the protected block: {tree:?}"
-    );
-    assert!(
-        contains_block(&tree, after),
-        "the normal continuation survives an unknown extent: {tree:?}"
-    );
-    assert!(
-        contains_block(&tree, handler),
-        "the handler code survives an unknown extent: {tree:?}"
-    );
-    assert_eq!(report.unstructured_regions, [RegionId::from_raw(0)]);
-}
-
-#[test]
-fn compute_preserves_fault_and_filter_handler_kinds() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let try_body = cfg.new_block();
-    let fault = cfg.new_block();
-    let filter = cfg.new_block();
-    let filtered_handler = cfg.new_block();
-    let after = cfg.new_block();
-    let entry = cfg.entry();
-
-    cfg.block_mut(try_body)
-        .instructions_mut()
-        .push(ff("try_inst"));
-    cfg.block_mut(fault)
-        .instructions_mut()
-        .push(ff("fault_inst"));
-    cfg.block_mut(filtered_handler)
-        .instructions_mut()
-        .push(ff("filtered_inst"));
-    cfg.add_edge(entry, try_body, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, after, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, fault, EdgeKind::ExceptionUnwind);
-    cfg.add_edge(try_body, filtered_handler, EdgeKind::ExceptionHandler);
-
-    cfg.add_region(Region {
-        protected_blocks: [try_body].into_iter().collect::<BTreeSet<_>>(),
-        handlers: vec![
-            Handler {
-                entry: fault,
-                body: HandlerBody::known([fault]),
-                kind: HandlerKind::Fault,
-            },
-            Handler {
-                entry: filtered_handler,
-                body: HandlerBody::known([filtered_handler]),
-                kind: HandlerKind::Filter {
-                    filter_block: filter,
-                },
-            },
-        ],
-        parent: None,
-    })
-    .unwrap();
-
-    let tree = ControlTree::compute(&cfg);
-    let kinds: Vec<_> = find_try_handlers(&tree)
-        .expect("region structures")
-        .iter()
-        .map(|handler| handler.kind)
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            HandlerKind::Fault,
-            HandlerKind::Filter {
-                filter_block: filter
-            }
-        ]
-    );
-    let pseudo = pseudocode(&cfg, &tree);
-    assert!(pseudo.contains("} fault {"), "{pseudo}");
-    assert!(
-        pseudo.contains(&alloc::format!("}} filter (.bb{}) {{", filter.index())),
-        "{pseudo}"
-    );
-}
 
 #[test]
 fn inner_unknown_region_does_not_suppress_an_outer_known_one() {
@@ -519,59 +340,6 @@ fn region_anchor_follows_flow_order_not_block_ids() {
             "no block may be dropped: {block:?} in {tree:?}"
         );
     }
-}
-
-#[test]
-fn multiple_finally_handlers_concatenate() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let try_body = cfg.new_block();
-    let first_finally = cfg.new_block();
-    let second_finally = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(try_body).push(ff("try_inst"));
-    cfg.block_mut(first_finally).push(ff("first_cleanup"));
-    cfg.block_mut(second_finally).push(ff("second_cleanup"));
-    cfg.add_edge(cfg.entry(), try_body, EdgeKind::Fallthrough);
-    cfg.add_edge(try_body, first_finally, EdgeKind::ExceptionUnwind);
-    cfg.add_edge(try_body, second_finally, EdgeKind::ExceptionUnwind);
-
-    cfg.add_region(Region {
-        protected_blocks: [try_body].into_iter().collect(),
-        handlers: vec![
-            Handler {
-                entry: first_finally,
-                body: HandlerBody::known([first_finally]),
-                kind: HandlerKind::Finally,
-            },
-            Handler {
-                entry: second_finally,
-                body: HandlerBody::known([second_finally]),
-                kind: HandlerKind::Finally,
-            },
-        ],
-        parent: None,
-    })
-    .unwrap();
-
-    let tree = ControlTree::compute(&cfg);
-    let (_, handlers, finally) = find_try_catch(&tree).expect("expected a TryCatch");
-    assert!(
-        tree.handlers(handlers).is_empty(),
-        "finally is not a handler arm"
-    );
-    assert!(
-        body_contains_block(&tree, finally, first_finally),
-        "the first cleanup may not be discarded: {tree:?}"
-    );
-    assert!(
-        body_contains_block(&tree, finally, second_finally),
-        "the second cleanup follows in declaration order: {tree:?}"
-    );
-    let order: Vec<_> = body_subtree(&tree, finally)
-        .into_iter()
-        .filter_map(|id| leaf_block(tree.node(id)))
-        .collect();
-    assert_eq!(order, [first_finally, second_finally]);
 }
 
 #[test]

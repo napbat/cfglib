@@ -135,15 +135,36 @@ fn every_graph_of_up_to_three_blocks_is_covered_exactly_once() {
     }
 }
 
-#[test]
-fn every_graph_of_four_blocks_is_covered_exactly_once() {
+/// Check every `stride`-th graph of four blocks that end in a jump, a
+/// fallthrough, a branch or an exit, in the order of `for_each_graph`.
+fn check_graphs_of_four_blocks(stride: usize) {
     let all = terminators(4, &[EdgeKind::Fallthrough, EdgeKind::Jump], false);
+    let mut index = 0_usize;
     for_each_graph(4, &all, |picked| {
+        let sampled = index.is_multiple_of(stride);
+        index += 1;
+        if !sampled {
+            return;
+        }
         let cfg = graph(picked, &[1; 4]);
         let tree = ControlTree::compute(&cfg);
         let report = tree.report();
         check(&cfg, &tree, report, &alloc::format!("{picked:?}"));
     });
+}
+
+#[test]
+fn every_seventh_graph_of_four_blocks_is_covered_exactly_once() {
+    // A deterministic seventh of the full sweep below, which takes about
+    // 25 s. The 25 terminators are coprime to 7, so the sample takes every
+    // terminator in every block.
+    check_graphs_of_four_blocks(7);
+}
+
+#[test]
+#[ignore = "slow sweep (about 25 s); the default run checks every seventh graph"]
+fn every_graph_of_four_blocks_is_covered_exactly_once() {
+    check_graphs_of_four_blocks(1);
 }
 
 /// Call `visit` with every instruction count in `0..=most` for each of `count`

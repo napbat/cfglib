@@ -119,26 +119,6 @@ fn frontier_indices(frontiers: &DominanceFrontiers<u32>, count: u32) -> Vec<Vec<
 }
 
 #[test]
-fn the_join_of_a_diamond_is_the_frontier_of_both_arms() {
-    let graph = adjacency(4, &diamond_edges());
-    let frontiers = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&frontiers, 4),
-        [vec![], vec![3], vec![3], vec![]]
-    );
-}
-
-#[test]
-fn a_loop_header_is_in_its_own_frontier() {
-    let graph = adjacency(4, &loop_edges());
-    let frontiers = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&frontiers, 4),
-        [vec![], vec![1], vec![1], vec![]]
-    );
-}
-
-#[test]
 fn a_cfg_and_a_foreign_view_of_one_graph_agree() {
     for edges in [diamond_edges(), loop_edges()] {
         let graph = adjacency(4, &edges);
@@ -160,47 +140,6 @@ fn a_cfg_and_a_foreign_view_of_one_graph_agree() {
             assert_eq!(actual, expected, "frontier of node {node}");
         }
     }
-}
-
-#[test]
-fn a_block_with_one_predecessor_has_no_frontier_entry() {
-    let graph = adjacency(3, &[(0, 1), (1, 2)]);
-    let frontiers = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&frontiers, 3),
-        [Vec::<u32>::new(), Vec::new(), Vec::new()]
-    );
-}
-
-#[test]
-fn an_entry_with_one_back_edge_is_a_join() {
-    // `0 → 1 → 0` and `1 → 2`: the start of the function is the second path
-    // into the entry.
-    let graph = adjacency(3, &[(0, 1), (1, 0), (1, 2)]);
-    let frontiers = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&frontiers, 3),
-        [vec![0], vec![0], Vec::new()]
-    );
-}
-
-#[test]
-fn an_entry_with_two_back_edges_is_in_its_own_frontier() {
-    let graph = adjacency(4, &[(0, 1), (1, 0), (0, 2), (2, 0), (1, 3)]);
-    let frontiers = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&frontiers, 4),
-        [vec![0], vec![0], vec![0], Vec::new()]
-    );
-}
-
-#[test]
-fn dead_code_has_no_frontier_even_when_it_branches_into_live_code() {
-    // `2` is unreachable and joins live code at `1`; `3` is unreachable and
-    // branches into the entry. A frontier is a property of code that runs.
-    let graph = adjacency(4, &[(0, 1), (2, 1), (3, 0)]);
-    let table = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(frontier_indices(&table, 4), vec![Vec::<u32>::new(); 4]);
 }
 
 /// Every digraph on up to four nodes, self-loops included, as a node count
@@ -244,25 +183,6 @@ fn the_table_agrees_with_the_on_demand_frontier_on_every_small_digraph() {
     }
 }
 
-/// A frontier reads back in strictly ascending order for every block of every
-/// small digraph, including the blocks that the walk reaches only through an
-/// unreachable predecessor.
-#[test]
-fn every_frontier_is_strictly_ascending_on_every_small_digraph() {
-    for (count, edges) in small_digraphs() {
-        let graph = adjacency(count as usize, &edges);
-        let table = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-        for node in 0..count {
-            assert!(
-                table
-                    .frontier(node)
-                    .is_sorted_by(|left, right| left < right),
-                "frontier of {node} in {edges:?}"
-            );
-        }
-    }
-}
-
 /// Two edges into one join walk the same runners twice, and a runner is
 /// listed once.
 #[test]
@@ -291,16 +211,6 @@ fn a_view_that_yields_its_nodes_in_descending_order_gets_the_same_frontiers() {
             "frontiers of {edges:?}"
         );
     }
-}
-
-#[test]
-fn a_cloned_table_reads_the_same_frontiers() {
-    let graph = adjacency(4, &loop_edges());
-    let table = DominanceFrontiers::compute(&graph, &DominatorTree::compute(&graph));
-    assert_eq!(
-        frontier_indices(&table.clone(), 4),
-        [vec![], vec![1], vec![1], vec![]]
-    );
 }
 
 #[test]

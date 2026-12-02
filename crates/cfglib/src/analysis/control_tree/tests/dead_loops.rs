@@ -95,6 +95,17 @@ fn a_loop_in_a_dead_catch_pad_is_a_loop_however_it_closes() {
             report.is_fully_structured(),
             "{closing:?}: the loop must not be a goto to its own head: {report:?}"
         );
+        // Every instruction appears once: the pad's code is not repeated to
+        // make the loop.
+        let mut emitted = Vec::new();
+        tree.for_each_instruction(&cfg, |_, inst: &MockInst| emitted.push(inst.1));
+        for name in ["b0", "b1", "b2", "b3", "b5"] {
+            assert_eq!(
+                emitted.iter().filter(|&&seen| seen == name).count(),
+                1,
+                "{closing:?}: {name} in {emitted:?}"
+            );
+        }
     }
 }
 

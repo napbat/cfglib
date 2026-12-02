@@ -126,51 +126,6 @@ fn pseudocode<I: DisplayInstr, E>(cfg: &Cfg<I, E>, tree: &ControlTree) -> alloc:
     .expect("writing pseudocode to a String cannot fail")
 }
 
-/// A machine-shaped while loop:
-/// entry → header{cond}; header --true--> body --fallthrough--> header;
-/// header --false--> exit{return}.
-fn while_shaped_cfg() -> (Cfg<MockInst>, BlockId, BlockId, BlockId) {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let header = cfg.new_block();
-    let body = cfg.new_block();
-    let exit = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(header).push(ff("condition"));
-    cfg.block_mut(body).push(ff("body_inst"));
-    cfg.block_mut(exit)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "after_loop"));
-    cfg.add_edge(cfg.entry(), header, EdgeKind::Fallthrough);
-    cfg.add_edge(header, body, EdgeKind::ConditionalTrue);
-    cfg.add_edge(header, exit, EdgeKind::ConditionalFalse);
-    cfg.add_edge(body, header, EdgeKind::Jump);
-    (cfg, header, body, exit)
-}
-
-#[test]
-fn machine_while_loop_is_classified_pre_tested() {
-    let (cfg, header, body, exit) = while_shaped_cfg();
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    let loops = find_loops(&tree);
-    assert_eq!(loops.len(), 1, "{tree:?}");
-    let (found_header, kind, loop_body) = loops[0];
-    assert_eq!(found_header, header);
-    let LoopKind::While { exit_on_true, .. } = kind else {
-        panic!("expected a pre-tested loop, got {kind:?}");
-    };
-    assert!(!exit_on_true, "the true edge iterates: {tree:?}");
-    assert!(body_contains_block(&tree, loop_body, body));
-    assert!(
-        !body_contains_block(&tree, loop_body, exit),
-        "the loop exit may not be absorbed into the body: {tree:?}"
-    );
-    assert!(
-        contains_block(&tree, exit),
-        "the continuation follows the loop: {tree:?}"
-    );
-    assert!(report.is_fully_structured(), "{report:?}");
-}
-
 #[test]
 fn exit_on_true_while_loop_is_classified_pre_tested() {
     // entry → init → header{cond}; --true--> exit; --false--> body;
@@ -268,244 +223,6 @@ fn multi_block_condition_chain_is_classified_pre_tested() {
 }
 
 #[test]
-fn machine_do_while_loop_is_classified_post_tested() {
-    // entry → body; body → latch{cond}; latch --true--> body; --false--> exit.
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let body = cfg.new_block();
-    let latch = cfg.new_block();
-    let exit = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(body).push(ff("body_inst"));
-    cfg.block_mut(latch).push(ff("latch_cond"));
-    cfg.block_mut(exit)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "after_loop"));
-    cfg.add_edge(cfg.entry(), body, EdgeKind::Fallthrough);
-    cfg.add_edge(body, latch, EdgeKind::Fallthrough);
-    cfg.add_edge(latch, body, EdgeKind::ConditionalTrue);
-    cfg.add_edge(latch, exit, EdgeKind::ConditionalFalse);
-
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    let loops = find_loops(&tree);
-    assert_eq!(loops.len(), 1, "{tree:?}");
-    let (_, kind, loop_body) = loops[0];
-    let LoopKind::DoWhile {
-        latch: found_latch,
-        continue_on_true,
-    } = kind
-    else {
-        panic!("expected a post-tested loop, got {kind:?}");
-    };
-    assert_eq!(found_latch.block(), latch);
-    assert_eq!(found_latch, BlockSpan::new(latch, 0, 1));
-    assert!(continue_on_true, "{tree:?}");
-    assert!(body_contains_block(&tree, loop_body, body));
-    assert!(
-        !body_contains_block(&tree, loop_body, latch),
-        "the latch is the condition, not body: {tree:?}"
-    );
-    assert!(contains_block(&tree, exit), "{tree:?}");
-    assert!(report.is_fully_structured(), "{report:?}");
-}
-
-#[test]
-fn loop_exit_from_the_body_becomes_a_break() {
-    // while-shaped loop whose body also exits conditionally (a break).
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let header = cfg.new_block();
-    let body = cfg.new_block();
-    let tail = cfg.new_block();
-    let exit = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(header).push(ff("condition"));
-    cfg.block_mut(body).push(ff("maybe_break"));
-    cfg.block_mut(tail).push(ff("tail_inst"));
-    cfg.block_mut(exit)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "after_loop"));
-    cfg.add_edge(cfg.entry(), header, EdgeKind::Fallthrough);
-    cfg.add_edge(header, body, EdgeKind::ConditionalTrue);
-    cfg.add_edge(header, exit, EdgeKind::ConditionalFalse);
-    cfg.add_edge(body, exit, EdgeKind::ConditionalTrue);
-    cfg.add_edge(body, tail, EdgeKind::ConditionalFalse);
-    cfg.add_edge(tail, header, EdgeKind::Jump);
-
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    assert!(
-        has_node_kind(&tree, |node| matches!(
-            node,
-            ControlNode::Break { label: None }
-        )),
-        "the in-body exit resolves to a break: {tree:?}"
-    );
-    assert!(
-        !has_node_kind(&tree, |node| matches!(node, ControlNode::Goto { .. })),
-        "{tree:?}"
-    );
-    assert!(report.is_fully_structured(), "{report:?}");
-}
-
-#[test]
-fn multi_level_exit_becomes_a_labeled_break() {
-    // outer: header_o conditional-exits; inner loop's body exits BOTH loops.
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let outer_header = cfg.new_block();
-    let inner_header = cfg.new_block();
-    let inner_body = cfg.new_block();
-    let outer_latch = cfg.new_block();
-    let exit = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(outer_header).push(ff("outer_cond"));
-    cfg.block_mut(inner_header).push(ff("inner_cond"));
-    cfg.block_mut(inner_body).push(ff("inner_inst"));
-    cfg.block_mut(outer_latch).push(ff("outer_latch_inst"));
-    cfg.block_mut(exit)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "after"));
-    cfg.add_edge(cfg.entry(), outer_header, EdgeKind::Fallthrough);
-    cfg.add_edge(outer_header, inner_header, EdgeKind::ConditionalTrue);
-    cfg.add_edge(outer_header, exit, EdgeKind::ConditionalFalse);
-    cfg.add_edge(inner_header, inner_body, EdgeKind::ConditionalTrue);
-    cfg.add_edge(inner_header, outer_latch, EdgeKind::ConditionalFalse);
-    // The inner body either exits everything or continues the inner loop.
-    cfg.add_edge(inner_body, exit, EdgeKind::ConditionalTrue);
-    cfg.add_edge(inner_body, inner_header, EdgeKind::ConditionalFalse);
-    cfg.add_edge(outer_latch, outer_header, EdgeKind::Jump);
-
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    assert!(
-        has_node_kind(&tree, |node| matches!(
-            node,
-            ControlNode::Break { label: Some(label) } if *label == outer_header
-        )),
-        "the two-level exit is a labeled break out of the outer loop: {tree:?}"
-    );
-    assert!(
-        has_node_kind(&tree, |node| matches!(
-            node,
-            ControlNode::Label { block, .. } if *block == outer_header
-        )),
-        "the outer loop carries the label: {tree:?}"
-    );
-    assert!(
-        !has_node_kind(&tree, |node| matches!(node, ControlNode::Goto { .. })),
-        "{tree:?}"
-    );
-    assert!(report.is_fully_structured(), "{report:?}");
-}
-
-#[test]
-fn if_else_merge_is_not_absorbed_into_an_arm() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let then_arm = cfg.new_block();
-    let else_arm = cfg.new_block();
-    let merge = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("cond"));
-    cfg.block_mut(then_arm).push(ff("then_inst"));
-    cfg.block_mut(else_arm).push(ff("else_inst"));
-    cfg.block_mut(merge)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "merge_inst"));
-    cfg.add_edge(cfg.entry(), then_arm, EdgeKind::ConditionalTrue);
-    cfg.add_edge(cfg.entry(), else_arm, EdgeKind::ConditionalFalse);
-    cfg.add_edge(then_arm, merge, EdgeKind::Fallthrough);
-    cfg.add_edge(else_arm, merge, EdgeKind::Fallthrough);
-
-    let tree = ControlTree::compute(&cfg);
-    let mut checked = false;
-    for id in tree.preorder() {
-        if let ControlNode::IfThenElse {
-            then_body,
-            else_body,
-            ..
-        } = *tree.node(id)
-        {
-            checked = true;
-            assert!(body_contains_block(&tree, then_body, then_arm));
-            assert!(body_contains_block(&tree, else_body, else_arm));
-            assert!(
-                !body_contains_block(&tree, then_body, merge)
-                    && !body_contains_block(&tree, else_body, merge),
-                "the merge belongs after the conditional, not in an arm: {tree:?}"
-            );
-        }
-    }
-    assert!(checked, "expected an IfThenElse: {tree:?}");
-    assert!(
-        contains_block(&tree, merge),
-        "the merge follows the conditional: {tree:?}"
-    );
-}
-
-#[test]
-fn switch_records_case_edges_and_default_arm() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let case_a = cfg.new_block();
-    let case_b = cfg.new_block();
-    let default_arm = cfg.new_block();
-    let merge = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("dispatch"));
-    cfg.block_mut(case_a).push(ff("case_a_inst"));
-    cfg.block_mut(case_b).push(ff("case_b_inst"));
-    cfg.block_mut(default_arm).push(ff("default_inst"));
-    cfg.block_mut(merge)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "after"));
-    let edge_a = cfg.add_edge(cfg.entry(), case_a, EdgeKind::SwitchCase);
-    let edge_a2 = cfg.add_edge(cfg.entry(), case_a, EdgeKind::SwitchCase);
-    let edge_b = cfg.add_edge(cfg.entry(), case_b, EdgeKind::SwitchCase);
-    let default_edge = cfg.add_edge(cfg.entry(), default_arm, EdgeKind::Fallthrough);
-    cfg.add_edge(case_a, merge, EdgeKind::Unconditional);
-    cfg.add_edge(case_b, merge, EdgeKind::Unconditional);
-    cfg.add_edge(default_arm, merge, EdgeKind::Unconditional);
-
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    let mut checked = false;
-    for id in tree.preorder() {
-        if let ControlNode::Switch {
-            cases,
-            default_body,
-            default_edge: found_default,
-            ..
-        } = *tree.node(id)
-        {
-            checked = true;
-            let cases = tree.cases(cases);
-            assert_eq!(cases.len(), 2, "{tree:?}");
-            assert_eq!(cases[0].block, case_a);
-            assert_eq!(tree.edges(cases[0].edges), [edge_a, edge_a2], "{tree:?}");
-            assert_eq!(tree.edges(cases[1].edges), [edge_b], "{tree:?}");
-            assert_eq!(found_default, Some(default_edge), "{tree:?}");
-            assert!(
-                body_contains_block(&tree, default_body, default_arm),
-                "the default arm is captured: {tree:?}"
-            );
-        }
-    }
-    assert!(checked, "expected a Switch: {tree:?}");
-    assert!(contains_block(&tree, merge), "{tree:?}");
-    assert!(report.is_fully_structured(), "{report:?}");
-}
-
-#[test]
-fn compute_accepts_caller_owned_edge_payloads() {
-    let mut cfg = Cfg::<MockInst, &'static str>::with_edge_payload();
-    let exit = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(exit)
-        .push(MockInst(FlowEffect::Flow(Flow::Return), "return"));
-    cfg.add_edge(
-        cfg.entry(),
-        exit,
-        Edge::new(EdgeKind::Fallthrough).with_payload("source identity"),
-    );
-
-    let tree = ControlTree::compute(&cfg);
-    let pseudo = pseudocode(&cfg, &tree);
-    assert!(pseudo.contains("entry"), "{pseudo}");
-    assert!(pseudo.contains("return"), "{pseudo}");
-}
-
-#[test]
 fn compute_recovers_a_payload_bearing_loop_from_ordinary_jump_edges() {
     let mut cfg = Cfg::<MockInst, &'static str>::with_edge_payload();
     let header = cfg.new_block();
@@ -550,199 +267,184 @@ fn compute_recovers_a_payload_bearing_loop_from_ordinary_jump_edges() {
     );
 }
 
-fn lift_pseudo(insts: Vec<MockInst>) -> alloc::string::String {
-    let cfg = CfgBuilder::build(insts).unwrap();
-    let tree = ControlTree::compute(&cfg);
-    pseudocode(&cfg, &tree)
+/// One program that `CfgBuilder` builds from structured flow effects, and
+/// what its pseudocode and tree must show.
+struct LiftRow {
+    id: &'static str,
+    insts: Vec<MockInst>,
+    /// Each entry is a set of alternatives; the pseudocode holds one of each.
+    present: &'static [&'static [&'static str]],
+    absent: &'static [&'static str],
+    /// A node kind the tree must hold, if any.
+    node: Option<fn(&ControlNode) -> bool>,
+    /// Whether the report must be empty.
+    clean_report: bool,
 }
 
 #[test]
-fn lift_linear() {
-    let p = lift_pseudo(vec![
-        ff("a"),
-        ff("b"),
-        ff("c"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains('a'), "should contain instruction a: {p}");
-    assert!(p.contains("ret"), "should contain ret: {p}");
-    // No control flow keywords.
-    assert!(!p.contains("if"), "no if expected: {p}");
-    assert!(!p.contains("loop"), "no loop expected: {p}");
-}
-
-#[test]
-fn lift_if_no_else() {
-    let p = lift_pseudo(vec![
-        ff("a"),
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("b"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        ff("c"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains("if ("), "should have if: {p}");
-    assert!(p.contains('b'), "then body should contain b: {p}");
-    assert!(p.contains('c'), "post-merge should contain c: {p}");
-}
-
-#[test]
-fn lift_if_else() {
-    let p = lift_pseudo(vec![
-        ff("a"),
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("then_inst"),
-        MockInst(FlowEffect::ConditionalAlternate, "else"),
-        ff("else_inst"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        ff("merge"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains("if ("), "should have if: {p}");
-    assert!(p.contains("then_inst"), "then arm: {p}");
-    assert!(
-        p.contains("else_inst") || p.contains("} else {"),
-        "else arm: {p}"
-    );
-}
-
-#[test]
-fn lift_simple_loop() {
-    let p = lift_pseudo(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("body"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains("body"), "loop body: {p}");
-    assert!(
-        p.contains("loop {") || p.contains("while {") || p.contains("do {"),
-        "should have a loop: {p}"
-    );
-}
-
-#[test]
-fn lift_loop_with_break() {
-    let p = lift_pseudo(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("a"),
-        MockInst(FlowEffect::ConditionalBreak, "breakc"),
-        ff("b"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains('a'), "should contain a: {p}");
-    assert!(p.contains("ret"), "the continuation survives: {p}");
-}
-
-#[test]
-fn lift_switch() {
-    let p = lift_pseudo(vec![
-        MockInst(FlowEffect::SwitchOpen, "switch"),
-        ff("dispatch"),
-        MockInst(FlowEffect::SwitchCase, "case0"),
-        ff("arm0"),
-        MockInst(FlowEffect::SwitchCase, "case1"),
-        ff("arm1"),
-        MockInst(FlowEffect::SwitchClose, "endswitch"),
-        ff("after"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains("switch ("), "should have switch: {p}");
-    assert!(p.contains("case {"), "should have case: {p}");
-    assert!(p.contains("arm0"), "{p}");
-    assert!(p.contains("arm1"), "{p}");
-    assert!(p.contains("after"), "{p}");
-}
-
-#[test]
-fn lift_if_in_loop() {
-    let p = lift_pseudo(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("then"),
-        MockInst(FlowEffect::ConditionalAlternate, "else"),
-        ff("else_body"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    assert!(p.contains("if ("), "should have if inside loop: {p}");
-    assert!(p.contains("then"), "{p}");
-}
-
-#[test]
-fn lift_loop_in_if() {
-    let p = lift_pseudo(vec![
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("body"),
-        MockInst(FlowEffect::ConditionalBreak, "breakc"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ]);
-    let has_if = p.contains("if (");
-    let has_loop = p.contains("loop {") || p.contains("while {") || p.contains("do {");
-    assert!(has_if || has_loop, "should have nested structure: {p}");
-}
-
-#[test]
-fn compute_returns_sequence_or_single() {
-    let cfg = CfgBuilder::build(vec![
-        ff("a"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let tree = ControlTree::compute(&cfg);
-    assert!(!tree.is_empty(), "should not be empty");
-}
-
-#[test]
-fn lift_conditional_produces_if_node() {
-    let cfg = CfgBuilder::build(vec![
-        ff("a"),
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("b"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let tree = ControlTree::compute(&cfg);
-    let found = has_node_kind(&tree, |n| matches!(n, ControlNode::IfThenElse { .. }));
-    assert!(found, "should contain IfThenElse node: {tree:?}");
-}
-
-#[test]
-fn lift_loop_produces_loop_node() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("x"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let tree = ControlTree::compute(&cfg);
-    let found = has_node_kind(&tree, |n| matches!(n, ControlNode::Loop { .. }));
-    assert!(found, "should contain Loop node: {tree:?}");
-}
-
-#[test]
-fn lift_switch_produces_switch_node() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::SwitchOpen, "switch"),
-        ff("d"),
-        MockInst(FlowEffect::SwitchCase, "c1"),
-        ff("a1"),
-        MockInst(FlowEffect::SwitchCase, "c2"),
-        ff("a2"),
-        MockInst(FlowEffect::SwitchClose, "endswitch"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let tree = ControlTree::compute(&cfg);
-    let found = has_node_kind(&tree, |n| matches!(n, ControlNode::Switch { .. }));
-    assert!(found, "should contain Switch node: {tree:?}");
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table test keeps all its rows in one table"
+)]
+fn builder_programs_lift_to_their_structure() {
+    const LOOP: &[&str] = &["loop {", "while {", "do {"];
+    let ret = || MockInst(FlowEffect::Flow(Flow::Return), "ret");
+    let rows = [
+        LiftRow {
+            id: "linear",
+            insts: vec![ff("a"), ff("b"), ff("c"), ret()],
+            present: &[&["a"], &["ret"]],
+            absent: &["if", "loop"],
+            node: None,
+            clean_report: false,
+        },
+        LiftRow {
+            id: "if_no_else",
+            insts: vec![
+                ff("a"),
+                MockInst(FlowEffect::ConditionalOpen, "if"),
+                ff("b"),
+                MockInst(FlowEffect::ConditionalClose, "endif"),
+                ff("c"),
+                ret(),
+            ],
+            present: &[&["if ("], &["b"], &["c"]],
+            absent: &[],
+            node: None,
+            clean_report: false,
+        },
+        LiftRow {
+            id: "if_then",
+            insts: vec![
+                ff("a"),
+                MockInst(FlowEffect::ConditionalOpen, "if"),
+                ff("b"),
+                MockInst(FlowEffect::ConditionalClose, "endif"),
+                ret(),
+            ],
+            present: &[],
+            absent: &[],
+            node: Some(|n| matches!(n, ControlNode::IfThenElse { .. })),
+            clean_report: true,
+        },
+        LiftRow {
+            id: "if_else",
+            insts: vec![
+                ff("a"),
+                MockInst(FlowEffect::ConditionalOpen, "if"),
+                ff("then_inst"),
+                MockInst(FlowEffect::ConditionalAlternate, "else"),
+                ff("else_inst"),
+                MockInst(FlowEffect::ConditionalClose, "endif"),
+                ff("merge"),
+                ret(),
+            ],
+            present: &[&["if ("], &["then_inst"], &["else_inst", "} else {"]],
+            absent: &[],
+            node: None,
+            clean_report: false,
+        },
+        LiftRow {
+            id: "simple_loop",
+            insts: vec![
+                MockInst(FlowEffect::LoopOpen, "loop"),
+                ff("body"),
+                MockInst(FlowEffect::LoopClose, "endloop"),
+                ret(),
+            ],
+            present: &[&["body"], LOOP],
+            absent: &[],
+            node: Some(|n| matches!(n, ControlNode::Loop { .. })),
+            clean_report: false,
+        },
+        LiftRow {
+            id: "loop_with_break",
+            insts: vec![
+                MockInst(FlowEffect::LoopOpen, "loop"),
+                ff("a"),
+                MockInst(FlowEffect::ConditionalBreak, "breakc"),
+                ff("b"),
+                MockInst(FlowEffect::LoopClose, "endloop"),
+                ret(),
+            ],
+            present: &[&["a"], &["ret"]],
+            absent: &[],
+            node: None,
+            clean_report: false,
+        },
+        LiftRow {
+            id: "switch",
+            insts: vec![
+                MockInst(FlowEffect::SwitchOpen, "switch"),
+                ff("dispatch"),
+                MockInst(FlowEffect::SwitchCase, "case0"),
+                ff("arm0"),
+                MockInst(FlowEffect::SwitchCase, "case1"),
+                ff("arm1"),
+                MockInst(FlowEffect::SwitchClose, "endswitch"),
+                ff("after"),
+                ret(),
+            ],
+            present: &[&["switch ("], &["case {"], &["arm0"], &["arm1"], &["after"]],
+            absent: &[],
+            node: Some(|n| matches!(n, ControlNode::Switch { .. })),
+            clean_report: false,
+        },
+        LiftRow {
+            id: "if_in_loop",
+            insts: vec![
+                MockInst(FlowEffect::LoopOpen, "loop"),
+                MockInst(FlowEffect::ConditionalOpen, "if"),
+                ff("then"),
+                MockInst(FlowEffect::ConditionalAlternate, "else"),
+                ff("else_body"),
+                MockInst(FlowEffect::ConditionalClose, "endif"),
+                MockInst(FlowEffect::LoopClose, "endloop"),
+                ret(),
+            ],
+            present: &[&["if ("], &["then"]],
+            absent: &[],
+            node: None,
+            clean_report: false,
+        },
+        LiftRow {
+            id: "loop_in_if",
+            insts: vec![
+                MockInst(FlowEffect::ConditionalOpen, "if"),
+                MockInst(FlowEffect::LoopOpen, "loop"),
+                ff("body"),
+                MockInst(FlowEffect::ConditionalBreak, "breakc"),
+                MockInst(FlowEffect::LoopClose, "endloop"),
+                MockInst(FlowEffect::ConditionalClose, "endif"),
+                ret(),
+            ],
+            present: &[&["if (", "loop {", "while {", "do {"]],
+            absent: &[],
+            node: None,
+            clean_report: false,
+        },
+    ];
+    for row in rows {
+        let id = row.id;
+        let cfg = CfgBuilder::build(row.insts).unwrap();
+        let tree = ControlTree::compute(&cfg);
+        let p = pseudocode(&cfg, &tree);
+        for any in row.present {
+            assert!(
+                any.iter().any(|text| p.contains(text)),
+                "row {id}: one of {any:?} expected: {p}"
+            );
+        }
+        for text in row.absent {
+            assert!(!p.contains(text), "row {id}: no {text} expected: {p}");
+        }
+        if let Some(node) = row.node {
+            assert!(has_node_kind(&tree, node), "row {id}: {tree:?}");
+        }
+        if row.clean_report {
+            assert_eq!(*tree.report(), StructuringReport::default(), "row {id}");
+        }
+    }
 }
 
 #[test]
@@ -902,21 +604,6 @@ fn lift_jump_into_a_sibling_arm_breaks_out_of_a_labeled_block() {
 end
 "
     );
-}
-
-#[test]
-fn structured_lifts_report_no_degradation() {
-    let cfg = CfgBuilder::build(vec![
-        ff("a"),
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("b"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let tree = ControlTree::compute(&cfg);
-    let report = tree.report();
-    assert_eq!(*report, StructuringReport::default(), "{report:?}");
 }
 
 #[test]

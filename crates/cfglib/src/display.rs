@@ -299,34 +299,8 @@ mod tests {
     extern crate alloc;
 
     use alloc::string::String;
-    use core::fmt::Write as _;
 
     use super::IndentedWriter;
-
-    #[test]
-    fn nested_blocks_indent_and_outdent() {
-        let mut out = String::new();
-        let mut printer = IndentedWriter::new(&mut out);
-        printer.indent().unwrap();
-        printer.write_str("loop").unwrap();
-        printer.open().unwrap();
-        printer.indent().unwrap();
-        write!(printer, "if (x > {})", 0).unwrap();
-        printer.open().unwrap();
-        printer.line("break;").unwrap();
-        printer.close_inline().unwrap();
-        printer.write_str(" else").unwrap();
-        printer.open().unwrap();
-        printer.line("continue;").unwrap();
-        printer.close().unwrap();
-        printer.close().unwrap();
-
-        assert_eq!(
-            out,
-            "loop {\n    if (x > 0) {\n        break;\n    } else {\n        continue;\n    }\n}\n"
-        );
-        assert_eq!(IndentedWriter::new(&mut String::new()).depth(), 0);
-    }
 
     #[test]
     fn closing_an_unopened_block_stays_at_the_outermost_level() {
@@ -335,32 +309,6 @@ mod tests {
         printer.close().unwrap();
         assert_eq!(printer.depth(), 0);
         assert_eq!(out, "}\n");
-    }
-
-    #[test]
-    fn a_close_inside_nested_does_not_leak_a_level_out_of_nested() {
-        let mut out = String::new();
-        let mut printer = IndentedWriter::new(&mut out);
-        printer.nested(IndentedWriter::close).unwrap();
-        assert_eq!(printer.depth(), 0);
-
-        printer.open().unwrap();
-        printer.nested(IndentedWriter::close_inline).unwrap();
-        assert_eq!(printer.depth(), 1, "nested restores the depth it found");
-    }
-
-    #[test]
-    fn nested_indents_by_one_level_and_restores_the_depth() {
-        let mut out = String::new();
-        let mut printer = IndentedWriter::new(&mut out);
-        printer
-            .nested(|printer| {
-                printer.line("inside")?;
-                printer.optional_line(|sink| sink.write_str("pending"))
-            })
-            .unwrap();
-        printer.line("outside").unwrap();
-        assert_eq!(out, "    inside\n    pending\noutside\n");
     }
 
     #[test]

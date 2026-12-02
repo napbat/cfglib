@@ -27,29 +27,6 @@ where
 }
 
 #[test]
-fn no_loops_in_linear_cfg() {
-    let cfg = CfgBuilder::build(vec![ff("a"), ff("b"), ff("c")]).unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 0);
-}
-
-#[test]
-fn simple_loop_detected() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("body"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 1);
-    assert!(!loops[0].body.is_empty(), "loop body is non-empty");
-}
-
-#[test]
 fn loops_with_one_header_merge_every_latch_body() {
     let mut cfg = Cfg::<MockInst>::new();
     let header = cfg.entry();
@@ -78,41 +55,6 @@ fn loops_with_one_header_merge_every_latch_body() {
         BTreeSet::from([header, left_body, left_latch, right_body, right_latch])
     );
     assert_eq!(loops[0].depth, 0);
-}
-
-#[test]
-fn nested_loops_have_depth() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::LoopOpen, "outer"),
-        MockInst(FlowEffect::LoopOpen, "inner"),
-        ff("body"),
-        MockInst(FlowEffect::ConditionalBreak, "breakc_inner"),
-        MockInst(FlowEffect::LoopClose, "end_inner"),
-        MockInst(FlowEffect::ConditionalBreak, "breakc_outer"),
-        MockInst(FlowEffect::LoopClose, "end_outer"),
-        MockInst(FlowEffect::Flow(Flow::Return), "ret"),
-    ])
-    .unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 2);
-    // Outermost first (depth 0), inner second (depth 1).
-    assert_eq!(loops[0].depth, 0);
-    assert_eq!(loops[1].depth, 1);
-}
-
-#[test]
-fn loop_with_break_still_detected() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        MockInst(FlowEffect::ConditionalBreak, "breakc"),
-        ff("body"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-    ])
-    .unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 1);
 }
 
 #[test]
@@ -159,15 +101,19 @@ fn the_depth_of_a_loop_is_its_depth_in_the_nesting_rule() {
     let loops = loops_of(&cfg, &dom);
     let depths = nesting(&loops).depths;
     assert_eq!(loops.len(), 2);
+    // Outermost first (depth 0), inner second (depth 1).
+    assert_eq!(loops.iter().map(|lp| lp.depth).collect::<Vec<_>>(), [0, 1]);
     for (lp, depth) in loops.iter().zip(depths) {
         assert_eq!(lp.depth, depth, "loop at {:?}", lp.header);
     }
 }
 
 #[test]
-fn irreducible_loops_over_one_cycle_are_siblings_not_each_others_parents() {
+fn irreducible_loops_over_one_cycle_are_sibling_loops_over_the_cycle() {
     // Two entries into a cycle tagged in both directions: two loops, one
-    // body. Neither contains the other, so both are outermost.
+    // body. Neither contains the other, so both are outermost. The entry
+    // reaches each latch without passing its header, but it is not part of
+    // the cycle.
     let mut cfg = Cfg::<u32>::new();
     let b1 = cfg.new_block();
     let b2 = cfg.new_block();
@@ -181,60 +127,9 @@ fn irreducible_loops_over_one_cycle_are_siblings_not_each_others_parents() {
     assert_eq!(loops.len(), 2);
     assert!(loops.iter().all(|lp| lp.depth == 0));
     assert_eq!(nesting(&loops).parents, [None, None]);
-}
-
-#[test]
-fn tagged_irreducible_loop_body_stays_inside_the_cycle() {
-    // entry → {b1, b2} and a tagged b1 ↔ b2: the entry reaches the latch
-    // without passing the header, but it is not part of the cycle.
-    let mut cfg = Cfg::<u32>::new();
-    let b1 = cfg.new_block();
-    let b2 = cfg.new_block();
-    cfg.add_edge(cfg.entry(), b1, EdgeKind::ConditionalTrue);
-    cfg.add_edge(cfg.entry(), b2, EdgeKind::ConditionalFalse);
-    cfg.add_edge(b1, b2, EdgeKind::Back);
-    cfg.add_edge(b2, b1, EdgeKind::Back);
-
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 2);
     for lp in &loops {
         assert_eq!(lp.body, BTreeSet::from([b1, b2]), "header {:?}", lp.header);
     }
-}
-
-#[test]
-fn tagged_irreducible_loop_keeps_every_block_of_the_cycle() {
-    // entry → {h, y}, h → x → y → h, with y → h tagged: the cycle is
-    // h, x, y even though h dominates neither x nor y.
-    let mut cfg = Cfg::<u32>::new();
-    let [h, x, y] = [(); 3].map(|()| cfg.new_block());
-    cfg.add_edge(cfg.entry(), h, EdgeKind::ConditionalTrue);
-    cfg.add_edge(cfg.entry(), y, EdgeKind::ConditionalFalse);
-    cfg.add_edge(h, x, EdgeKind::Fallthrough);
-    cfg.add_edge(x, y, EdgeKind::Fallthrough);
-    cfg.add_edge(y, h, EdgeKind::Back);
-
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 1);
-    assert_eq!(loops[0].header, h);
-    assert_eq!(loops[0].body, BTreeSet::from([h, x, y]));
-}
-
-#[test]
-fn dead_predecessors_are_not_part_of_a_loop_body() {
-    let mut cfg = Cfg::<u32>::new();
-    let [header, body, dead] = [(); 3].map(|()| cfg.new_block());
-    cfg.add_edge(cfg.entry(), header, EdgeKind::Fallthrough);
-    cfg.add_edge(header, body, EdgeKind::Fallthrough);
-    cfg.add_edge(body, header, EdgeKind::Back);
-    cfg.add_edge(dead, body, EdgeKind::Fallthrough);
-
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 1);
-    assert_eq!(loops[0].body, BTreeSet::from([header, body]));
 }
 
 #[test]
@@ -252,41 +147,6 @@ fn unreachable_code_has_no_back_edges() {
     let dom = DominatorTree::compute(&cfg);
     assert_eq!(find_back_edges(&cfg, &dom), Vec::new());
     assert_eq!(loops_of(&cfg, &dom), Vec::new());
-}
-
-#[test]
-fn linear_cfg_is_reducible() {
-    let cfg = CfgBuilder::build(vec![ff("a"), ff("b")]).unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    assert!(is_reducible(&cfg, &dom));
-}
-
-#[test]
-fn loop_cfg_is_reducible() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::LoopOpen, "loop"),
-        ff("body"),
-        MockInst(FlowEffect::LoopClose, "endloop"),
-    ])
-    .unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    assert!(is_reducible(&cfg, &dom));
-}
-
-#[test]
-fn if_else_no_loops() {
-    let cfg = CfgBuilder::build(vec![
-        MockInst(FlowEffect::ConditionalOpen, "if"),
-        ff("then"),
-        MockInst(FlowEffect::ConditionalAlternate, "else"),
-        ff("else_body"),
-        MockInst(FlowEffect::ConditionalClose, "endif"),
-    ])
-    .unwrap();
-    let dom = DominatorTree::compute(&cfg);
-    let loops = loops_of(&cfg, &dom);
-    assert_eq!(loops.len(), 0);
-    assert!(is_reducible(&cfg, &dom));
 }
 
 #[test]

@@ -72,6 +72,7 @@ fn a_back_edge_from_dead_code_does_not_loop_the_live_program() {
     let tree = ControlTree::compute(&cfg);
     let report = tree.report();
     check(&cfg, &tree, report, "dead back edge");
+    assert!(report.is_fully_structured(), "{report:?}");
     assert!(
         !tree
             .preorder()

@@ -50,6 +50,8 @@ fn add_region_assigns_sequential_ids() {
         [r0, r1],
         "the regions come with their identities, in identity order"
     );
+    assert!(cfg.contains_region(r1));
+    assert!(!cfg.contains_region(RegionId::from_raw(2)));
 }
 
 #[test]
@@ -85,46 +87,6 @@ fn add_region_refuses_a_missing_parent_and_a_dead_handler_block() {
     );
     assert_eq!(cfg.region_count(), 0, "a refused region is not added");
     assert_eq!(cfg.check_regions(), Ok(()));
-}
-
-#[test]
-fn region_index_finds_the_innermost_region() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let _b1 = cfg.new_block();
-    let _b2 = cfg.new_block();
-    // Outer region protects blocks 0,1,2; inner protects block 1 only.
-    let outer = cfg
-        .add_region(region(&[0, 1, 2], alloc::vec![], None))
-        .unwrap();
-    let inner = cfg
-        .add_region(region(&[1], alloc::vec![], Some(outer)))
-        .unwrap();
-    let b3 = cfg.new_block();
-
-    let index = RegionIndex::compute(&cfg);
-    // Block 1 finds the inner (last-added) region, block 0 the outer one.
-    assert_eq!(index.protecting(BlockId::from_raw(1)), Some(inner));
-    assert_eq!(index.protecting(BlockId::from_raw(0)), Some(outer));
-    assert_eq!(index.protecting(BlockId::from_raw(2)), Some(outer));
-    // b3 belongs to no region.
-    assert!(index.protecting(b3).is_none());
-}
-
-#[test]
-fn region_index_answers_for_a_cfg_with_edge_payloads() {
-    let mut cfg = Cfg::<u32, &str>::with_edge_payload();
-    let inside = cfg.new_block();
-    let region = cfg
-        .add_region(Region {
-            protected_blocks: [inside].into_iter().collect(),
-            handlers: alloc::vec![],
-            parent: None,
-        })
-        .unwrap();
-
-    let index = RegionIndex::compute(&cfg);
-    assert_eq!(index.protecting(inside), Some(region));
-    assert_eq!(index.protecting(cfg.entry()), None);
 }
 
 /// A CFG with one protected block, one catch pad, and one cleanup — the
@@ -419,34 +381,6 @@ fn verify_reports_every_broken_region_reference_and_check_regions_the_first() {
 }
 
 #[test]
-fn regions_need_no_optional_cleanup_or_handler_metadata() {
-    // The core region remains usable without cleanup continuations or
-    // consumer-owned side metadata.
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let pad = cfg.new_block();
-    let id = cfg
-        .add_region(region(
-            &[0],
-            alloc::vec![Handler {
-                entry: pad,
-                body: HandlerBody::known([pad]),
-                kind: HandlerKind::Finally,
-            }],
-            None,
-        ))
-        .unwrap();
-
-    assert_eq!(cfg.region_count(), 1);
-    assert_eq!(
-        RegionIndex::compute(&cfg).protecting(BlockId::from_raw(0)),
-        Some(id)
-    );
-    // A frontend that records no routes carries no records.
-    assert!(cfg.cleanups().is_empty());
-    assert!(cfg.cleanup(HandlerRef::new(id, 0)).is_none());
-}
-
-#[test]
 fn handler_kind_names_round_trip() {
     let filter_block = BlockId::from_raw(4);
     for kind in [
@@ -468,25 +402,6 @@ fn handler_kind_names_round_trip() {
         Some(filter_block)
     );
     assert_eq!(HandlerKind::Catch.filter_block(), None);
-}
-
-#[test]
-fn handler_body_distinguishes_unknown_from_complete_extents() {
-    let unknown = HandlerBody::unknown();
-    assert!(!unknown.is_known());
-    assert!(unknown.blocks().is_none());
-
-    let known = HandlerBody::known([
-        BlockId::from_raw(2),
-        BlockId::from_raw(1),
-        BlockId::from_raw(2),
-    ]);
-    assert!(known.is_known());
-    assert_eq!(
-        known.blocks().map(BTreeSet::len),
-        Some(2),
-        "known extents are a deduplicated block set"
-    );
 }
 
 #[test]

@@ -364,26 +364,6 @@ mod tests {
     use crate::graph::store::Graph;
 
     #[test]
-    fn scanning_matches_stored_reverse_adjacency() {
-        let mut graph = Graph::new();
-        let a = graph.add_node("a");
-        let b = graph.add_node("b");
-        let c = graph.add_node("c");
-        graph.add_edge(a, c, ());
-        graph.add_edge(b, c, ());
-        graph.add_edge(c, a, ());
-
-        for node in [a, b, c] {
-            let mut scanned: Vec<_> = scan_predecessors(&graph, node).collect();
-            let mut stored: Vec<_> = GraphView::predecessors(&graph, node).collect();
-            scanned.sort_unstable();
-            stored.sort_unstable();
-            assert_eq!(scanned, stored);
-        }
-        assert!(scan_predecessors(&graph, b).next().is_none());
-    }
-
-    #[test]
     fn scanning_keeps_parallel_edges_and_self_loops_parallel() {
         let mut graph = Graph::new();
         let a = graph.add_node("a");

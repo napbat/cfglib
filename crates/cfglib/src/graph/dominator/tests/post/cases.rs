@@ -45,8 +45,8 @@ struct Expected<'a> {
     dependences: &'a [(&'a str, &'a str)],
 }
 
-/// Compute the post-dominators of the example and check every row of it.
-fn check_example(names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>) {
+/// Compute the post-dominators of the example `id` and check every row of it.
+fn check_example(id: &str, names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>) {
     let list = graph_of(names, edges);
     let graph = list.graph();
     let post = PostDominatorTree::compute(&graph);
@@ -56,10 +56,18 @@ fn check_example(names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>
         blocks
     };
 
-    assert_eq!(post.exits(), ascending(expected.exits), "exits");
-    assert_eq!(post.cut_roots(), ascending(expected.cut_roots), "cut roots");
+    assert_eq!(post.exits(), ascending(expected.exits), "{id}: exits");
+    assert_eq!(
+        post.cut_roots(),
+        ascending(expected.cut_roots),
+        "{id}: cut roots"
+    );
 
-    assert_eq!(expected.ipdoms.len(), names.len(), "a row for every block");
+    assert_eq!(
+        expected.ipdoms.len(),
+        names.len(),
+        "{id}: a row for every block"
+    );
     for &(block, parent) in expected.ipdoms {
         let parent = if parent == "X*" {
             PostNode::Exit
@@ -69,7 +77,7 @@ fn check_example(names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>
         assert_eq!(
             post.ipdom(index_of(names, block)),
             Some(parent),
-            "ipdom({block})"
+            "{id}: ipdom({block})"
         );
     }
     let roots: Vec<&str> = expected
@@ -81,7 +89,7 @@ fn check_example(names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>
     assert_eq!(
         post.children(PostNode::Exit).collect::<Vec<_>>(),
         ascending(&roots),
-        "the children of the virtual exit"
+        "{id}: the children of the virtual exit"
     );
 
     let dependences = control_dependence_graph(&graph, &post);
@@ -97,41 +105,231 @@ fn check_example(names: &[&str], edges: &[(&str, &str)], expected: &Expected<'_>
     actual.sort_unstable();
     let mut wanted = expected.dependences.to_vec();
     wanted.sort_unstable();
-    assert_eq!(actual, wanted, "control dependences");
+    assert_eq!(actual, wanted, "{id}: control dependences");
 
     assert_matches(&post, &PostReference::new(&graph), &list);
 }
 
+/// A worked example: its name, its nodes, its edges and what it must produce.
+type Example<'a> = (
+    &'a str,
+    &'a [&'a str],
+    &'a [(&'a str, &'a str)],
+    Expected<'a>,
+);
+
 #[test]
-fn a_server_loop_without_an_exit_is_cut_at_its_latch() {
-    check_example(
-        &["entry", "head", "ok", "err", "latch"],
-        &[
-            ("entry", "head"),
-            ("head", "ok"),
-            ("head", "err"),
-            ("ok", "latch"),
-            ("err", "latch"),
-            ("latch", "head"),
-        ],
-        &Expected {
-            exits: &[],
-            cut_roots: &["latch"],
-            ipdoms: &[
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table test keeps all its rows in one table"
+)]
+fn the_worked_examples_produce_their_exits_cuts_and_dependences() {
+    let rows: [Example<'_>; 11] = [
+        (
+            "server loop without an exit is cut at its latch",
+            &["entry", "head", "ok", "err", "latch"],
+            &[
                 ("entry", "head"),
-                ("head", "latch"),
-                ("ok", "latch"),
-                ("err", "latch"),
-                ("latch", "X*"),
-            ],
-            dependences: &[
                 ("head", "ok"),
                 ("head", "err"),
+                ("ok", "latch"),
+                ("err", "latch"),
                 ("latch", "head"),
-                ("latch", "latch"),
             ],
-        },
-    );
+            Expected {
+                exits: &[],
+                cut_roots: &["latch"],
+                ipdoms: &[
+                    ("entry", "head"),
+                    ("head", "latch"),
+                    ("ok", "latch"),
+                    ("err", "latch"),
+                    ("latch", "X*"),
+                ],
+                dependences: &[
+                    ("head", "ok"),
+                    ("head", "err"),
+                    ("latch", "head"),
+                    ("latch", "latch"),
+                ],
+            },
+        ),
+        (
+            "a branch into a spin is not post-dominated by the exit",
+            &["entry", "spin", "out"],
+            &[("entry", "spin"), ("entry", "out"), ("spin", "spin")],
+            Expected {
+                exits: &["out"],
+                cut_roots: &["spin"],
+                ipdoms: &[("entry", "X*"), ("spin", "X*"), ("out", "X*")],
+                dependences: &[("entry", "spin"), ("entry", "out"), ("spin", "spin")],
+            },
+        ),
+        (
+            "a flattened function with a tamper loop keeps its dispatcher joins",
+            &["entry", "disp", "c1", "c2", "c3", "loop_end", "tamper"],
+            &[
+                ("entry", "disp"),
+                ("disp", "c1"),
+                ("disp", "c2"),
+                ("disp", "c3"),
+                ("disp", "tamper"),
+                ("c1", "loop_end"),
+                ("c2", "loop_end"),
+                ("loop_end", "disp"),
+                ("tamper", "tamper"),
+            ],
+            Expected {
+                exits: &["c3"],
+                cut_roots: &["tamper"],
+                ipdoms: &[
+                    ("entry", "disp"),
+                    ("disp", "X*"),
+                    ("c1", "loop_end"),
+                    ("c2", "loop_end"),
+                    ("c3", "X*"),
+                    ("loop_end", "disp"),
+                    ("tamper", "X*"),
+                ],
+                dependences: &[
+                    ("disp", "c1"),
+                    ("disp", "c2"),
+                    ("disp", "c3"),
+                    ("disp", "tamper"),
+                    ("disp", "loop_end"),
+                    ("disp", "disp"),
+                    ("tamper", "tamper"),
+                ],
+            },
+        ),
+        (
+            "an irreducible loop entered twice is cut at both entries",
+            &["entry", "a", "b"],
+            &[("entry", "a"), ("entry", "b"), ("a", "b"), ("b", "a")],
+            Expected {
+                exits: &[],
+                cut_roots: &["a", "b"],
+                ipdoms: &[("entry", "X*"), ("a", "X*"), ("b", "X*")],
+                dependences: &[("entry", "a"), ("entry", "b"), ("a", "b"), ("b", "a")],
+            },
+        ),
+        (
+            "nested loops without an exit keep both follow nodes",
+            &NESTED_BLOCKS,
+            &NESTED_EDGES,
+            Expected {
+                exits: &[],
+                cut_roots: &["l1"],
+                ipdoms: &[
+                    ("entry", "h1"),
+                    ("h1", "h2"),
+                    ("a", "h2"),
+                    ("b", "h2"),
+                    ("h2", "l1"),
+                    ("h2b", "h2"),
+                    ("l1", "X*"),
+                ],
+                dependences: &[
+                    ("h1", "a"),
+                    ("h1", "b"),
+                    ("h2", "h2b"),
+                    ("h2", "h2"),
+                    ("l1", "h1"),
+                    ("l1", "h2"),
+                    ("l1", "l1"),
+                ],
+            },
+        ),
+        // Every kind of exit (`unreachable`, `tail_call`, `exceptional_exit`, a
+        // terminator without records) is a block without successors.
+        (
+            "a branch between unreachable and a tail call",
+            &["branch", "unreachable", "tail_call"],
+            &[("branch", "unreachable"), ("branch", "tail_call")],
+            Expected {
+                exits: &["unreachable", "tail_call"],
+                cut_roots: &[],
+                ipdoms: &[("branch", "X*"), ("unreachable", "X*"), ("tail_call", "X*")],
+                dependences: &[("branch", "unreachable"), ("branch", "tail_call")],
+            },
+        ),
+        (
+            "a branch between an exceptional exit and a terminator",
+            &["branch", "exceptional_exit", "terminator"],
+            &[("branch", "exceptional_exit"), ("branch", "terminator")],
+            Expected {
+                exits: &["exceptional_exit", "terminator"],
+                cut_roots: &[],
+                ipdoms: &[
+                    ("branch", "X*"),
+                    ("exceptional_exit", "X*"),
+                    ("terminator", "X*"),
+                ],
+                dependences: &[("branch", "exceptional_exit"), ("branch", "terminator")],
+            },
+        ),
+        // {a, b} loops and then falls into the spin at `c`. Only the sink
+        // component {c} is cut, and it is cut once.
+        (
+            "an exit-free component that leads to another is not cut",
+            &["entry", "a", "b", "c"],
+            &[
+                ("entry", "a"),
+                ("a", "b"),
+                ("b", "a"),
+                ("b", "c"),
+                ("c", "c"),
+            ],
+            Expected {
+                exits: &[],
+                cut_roots: &["c"],
+                ipdoms: &[("entry", "a"), ("a", "b"), ("b", "c"), ("c", "X*")],
+                dependences: &[("b", "a"), ("b", "b"), ("c", "c")],
+            },
+        ),
+        (
+            "a loop through the entry is cut at its latch",
+            &["entry", "body"],
+            &[("entry", "body"), ("body", "entry")],
+            Expected {
+                exits: &[],
+                cut_roots: &["body"],
+                ipdoms: &[("entry", "body"), ("body", "X*")],
+                dependences: &[("body", "entry"), ("body", "body")],
+            },
+        ),
+        (
+            "an entry that only spins is its own cut",
+            &["entry"],
+            &[("entry", "entry")],
+            Expected {
+                exits: &[],
+                cut_roots: &["entry"],
+                ipdoms: &[("entry", "X*")],
+                dependences: &[("entry", "entry")],
+            },
+        ),
+        (
+            "an entry without successors is the only exit",
+            &["entry"],
+            &[],
+            Expected {
+                exits: &["entry"],
+                cut_roots: &[],
+                ipdoms: &[("entry", "X*")],
+                dependences: &[],
+            },
+        ),
+    ];
+    for (id, names, edges, expected) in &rows {
+        check_example(id, names, edges, expected);
+    }
+
+    let spin = PostDominatorTree::compute(&EdgeList::new(1, vec![(0, 0)]).graph());
+    assert!(!spin.reaches_exit(0), "an entry that only spins");
+    let lone = PostDominatorTree::compute(&EdgeList::new(1, Vec::new()).graph());
+    assert!(lone.reaches_exit(0), "an entry without successors");
+    assert_eq!(lone.preorder(), [0], "an entry without successors");
 }
 
 #[test]
@@ -172,74 +370,6 @@ fn the_server_loop_has_no_dependences_as_a_sink_and_two_sensitive_ones() {
     assert_eq!(sensitive, [(head, ok), (head, err)]);
 }
 
-#[test]
-fn a_branch_into_a_spin_does_not_let_the_exit_post_dominate_it() {
-    check_example(
-        &["entry", "spin", "out"],
-        &[("entry", "spin"), ("entry", "out"), ("spin", "spin")],
-        &Expected {
-            exits: &["out"],
-            cut_roots: &["spin"],
-            ipdoms: &[("entry", "X*"), ("spin", "X*"), ("out", "X*")],
-            dependences: &[("entry", "spin"), ("entry", "out"), ("spin", "spin")],
-        },
-    );
-}
-
-#[test]
-fn a_flattened_function_with_a_tamper_loop_keeps_its_dispatcher_joins() {
-    check_example(
-        &["entry", "disp", "c1", "c2", "c3", "loop_end", "tamper"],
-        &[
-            ("entry", "disp"),
-            ("disp", "c1"),
-            ("disp", "c2"),
-            ("disp", "c3"),
-            ("disp", "tamper"),
-            ("c1", "loop_end"),
-            ("c2", "loop_end"),
-            ("loop_end", "disp"),
-            ("tamper", "tamper"),
-        ],
-        &Expected {
-            exits: &["c3"],
-            cut_roots: &["tamper"],
-            ipdoms: &[
-                ("entry", "disp"),
-                ("disp", "X*"),
-                ("c1", "loop_end"),
-                ("c2", "loop_end"),
-                ("c3", "X*"),
-                ("loop_end", "disp"),
-                ("tamper", "X*"),
-            ],
-            dependences: &[
-                ("disp", "c1"),
-                ("disp", "c2"),
-                ("disp", "c3"),
-                ("disp", "tamper"),
-                ("disp", "loop_end"),
-                ("disp", "disp"),
-                ("tamper", "tamper"),
-            ],
-        },
-    );
-}
-
-#[test]
-fn an_irreducible_loop_entered_twice_is_cut_at_both_entries() {
-    check_example(
-        &["entry", "a", "b"],
-        &[("entry", "a"), ("entry", "b"), ("a", "b"), ("b", "a")],
-        &Expected {
-            exits: &[],
-            cut_roots: &["a", "b"],
-            ipdoms: &[("entry", "X*"), ("a", "X*"), ("b", "X*")],
-            dependences: &[("entry", "a"), ("entry", "b"), ("a", "b"), ("b", "a")],
-        },
-    );
-}
-
 /// An outer loop around a branch and an inner loop, with no exit.
 const NESTED_BLOCKS: [&str; 7] = ["entry", "h1", "a", "b", "h2", "h2b", "l1"];
 const NESTED_EDGES: [(&str, &str); 9] = [
@@ -253,36 +383,6 @@ const NESTED_EDGES: [(&str, &str); 9] = [
     ("h2b", "h2"),
     ("l1", "h1"),
 ];
-
-#[test]
-fn nested_loops_without_an_exit_keep_both_follow_nodes() {
-    check_example(
-        &NESTED_BLOCKS,
-        &NESTED_EDGES,
-        &Expected {
-            exits: &[],
-            cut_roots: &["l1"],
-            ipdoms: &[
-                ("entry", "h1"),
-                ("h1", "h2"),
-                ("a", "h2"),
-                ("b", "h2"),
-                ("h2", "l1"),
-                ("h2b", "h2"),
-                ("l1", "X*"),
-            ],
-            dependences: &[
-                ("h1", "a"),
-                ("h1", "b"),
-                ("h2", "h2b"),
-                ("h2", "h2"),
-                ("l1", "h1"),
-                ("l1", "h2"),
-                ("l1", "l1"),
-            ],
-        },
-    );
-}
 
 #[test]
 fn the_frontier_of_a_block_lists_its_control_dependence_sources() {
@@ -312,89 +412,6 @@ fn the_frontier_of_a_block_lists_its_control_dependence_sources() {
     ];
     expected.sort_unstable();
     assert_eq!(sources, expected);
-}
-
-#[test]
-fn a_branch_between_two_kinds_of_exit_is_post_dominated_by_the_virtual_exit() {
-    // `unreachable` and `tail_call`, then `exceptional_exit` and a terminator
-    // without records: every kind of exit is a block without successors.
-    for arms in [
-        ["unreachable", "tail_call"],
-        ["exceptional_exit", "terminator"],
-    ] {
-        check_example(
-            &["branch", arms[0], arms[1]],
-            &[("branch", arms[0]), ("branch", arms[1])],
-            &Expected {
-                exits: &arms,
-                cut_roots: &[],
-                ipdoms: &[("branch", "X*"), (arms[0], "X*"), (arms[1], "X*")],
-                dependences: &[("branch", arms[0]), ("branch", arms[1])],
-            },
-        );
-    }
-}
-
-#[test]
-fn a_component_of_exit_free_blocks_that_leads_to_another_is_not_cut() {
-    // {a, b} loops and then falls into the spin at `c`. Only the sink
-    // component {c} is cut, and it is cut once.
-    check_example(
-        &["entry", "a", "b", "c"],
-        &[
-            ("entry", "a"),
-            ("a", "b"),
-            ("b", "a"),
-            ("b", "c"),
-            ("c", "c"),
-        ],
-        &Expected {
-            exits: &[],
-            cut_roots: &["c"],
-            ipdoms: &[("entry", "a"), ("a", "b"), ("b", "c"), ("c", "X*")],
-            dependences: &[("b", "a"), ("b", "b"), ("c", "c")],
-        },
-    );
-}
-
-#[test]
-fn a_loop_through_the_entry_is_cut_at_its_latch() {
-    check_example(
-        &["entry", "body"],
-        &[("entry", "body"), ("body", "entry")],
-        &Expected {
-            exits: &[],
-            cut_roots: &["body"],
-            ipdoms: &[("entry", "body"), ("body", "X*")],
-            dependences: &[("body", "entry"), ("body", "body")],
-        },
-    );
-}
-
-#[test]
-fn an_entry_that_only_spins_is_its_own_cut() {
-    check_example(
-        &["entry"],
-        &[("entry", "entry")],
-        &Expected {
-            exits: &[],
-            cut_roots: &["entry"],
-            ipdoms: &[("entry", "X*")],
-            dependences: &[("entry", "entry")],
-        },
-    );
-    let post = PostDominatorTree::compute(&EdgeList::new(1, vec![(0, 0)]).graph());
-    assert!(!post.reaches_exit(0));
-}
-
-#[test]
-fn an_entry_without_successors_is_the_only_exit() {
-    let post = PostDominatorTree::compute(&EdgeList::new(1, Vec::new()).graph());
-    assert_eq!(post.exits(), [0]);
-    assert_eq!(post.cut_roots(), [] as [u32; 0]);
-    assert_eq!(post.ipdom(0), Some(PostNode::Exit));
-    assert!(post.reaches_exit(0));
-    assert_eq!(post.preorder(), [0]);
 }
 
 #[test]

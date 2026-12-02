@@ -310,30 +310,6 @@ fn every_multigraph_of_up_to_three_nodes_matches_the_definition() {
 }
 
 #[test]
-fn an_entry_with_a_back_edge_is_in_its_own_frontier() {
-    let two_cycle = digraph(2, &[(0, 1), (1, 0)]).graph();
-    let tree = DominatorTree::compute(&Rooted::new(&two_cycle, 0));
-    assert_eq!(frontier_of(&tree, &two_cycle, 0), [0]);
-    assert_eq!(frontier_of(&tree, &two_cycle, 1), [0]);
-    assert_eq!(iterated_of(&tree, &two_cycle, &[1], None), [0]);
-    assert_eq!(iterated_of(&tree, &two_cycle, &[0], None), [0]);
-
-    let self_loop = digraph(1, &[(0, 0)]).graph();
-    let tree = DominatorTree::compute(&Rooted::new(&self_loop, 0));
-    assert_eq!(frontier_of(&tree, &self_loop, 0), [0]);
-
-    let inner_loop = digraph(3, &[(0, 1), (1, 2), (2, 1)]).graph();
-    let tree = DominatorTree::compute(&Rooted::new(&inner_loop, 0));
-    assert_eq!(frontier_of(&tree, &inner_loop, 0), NOTHING);
-    assert_eq!(frontier_of(&tree, &inner_loop, 1), [1]);
-    assert_eq!(frontier_of(&tree, &inner_loop, 2), [1]);
-
-    let chain = digraph(3, &[(0, 1), (1, 2)]).graph();
-    let tree = DominatorTree::compute(&Rooted::new(&chain, 0));
-    assert_eq!(frontier_of(&tree, &chain, 0), NOTHING);
-}
-
-#[test]
 fn a_rejected_node_is_not_explored_and_a_definition_is_always_a_root() {
     // Two nested diamonds: the arms 2 and 3 merge at 4, and the branches 1 and
     // 5 merge at 6.

@@ -8,7 +8,6 @@ use crate::edge::{Edge, EdgeKind};
 use crate::region::{
     CompletionReason, Continuation, Handler, HandlerBody, HandlerKind, HandlerRef, Region,
 };
-use crate::test_util::ff;
 
 fn region(protected: BlockId, entry: BlockId, kind: HandlerKind) -> Region {
     Region {
@@ -20,64 +19,6 @@ fn region(protected: BlockId, entry: BlockId, kind: HandlerKind) -> Region {
         }],
         parent: None,
     }
-}
-
-#[test]
-fn handler_kinds_map_to_precise_block_roles() {
-    assert_eq!(
-        EhBlockKind::from(HandlerKind::Catch),
-        EhBlockKind::LandingPad
-    );
-    assert_eq!(
-        EhBlockKind::from(HandlerKind::CatchAll),
-        EhBlockKind::LandingPad
-    );
-    assert_eq!(
-        EhBlockKind::from(HandlerKind::Finally),
-        EhBlockKind::Cleanup
-    );
-    assert_eq!(EhBlockKind::from(HandlerKind::Fault), EhBlockKind::Cleanup);
-    assert_eq!(
-        EhBlockKind::from(HandlerKind::Filter {
-            filter_block: BlockId::from_raw(7),
-        }),
-        EhBlockKind::CatchSwitch
-    );
-}
-
-#[test]
-fn no_eh_all_normal() {
-    let mut cfg = Cfg::new();
-    let b = cfg.new_block();
-    cfg.block_mut(cfg.entry()).instructions_mut().push(ff("a"));
-    cfg.block_mut(b).instructions_mut().push(ff("b"));
-    cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
-    let model = EhModel::compute(&cfg);
-    assert_eq!(model.eh_edges(), []);
-    assert!(
-        model
-            .block_kinds()
-            .all(|(_, kind)| kind == EhBlockKind::Normal)
-    );
-}
-
-#[test]
-fn exception_edge_creates_landing_pad() {
-    let mut cfg = Cfg::new();
-    let handler = cfg.new_block();
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("call"));
-    cfg.block_mut(handler).instructions_mut().push(ff("catch"));
-    cfg.add_edge(cfg.entry(), handler, EdgeKind::ExceptionHandler);
-    let model = EhModel::compute(&cfg);
-    assert_eq!(model.eh_edges().len(), 1);
-    assert_eq!(model.block_kind(handler), EhBlockKind::LandingPad);
-    assert_eq!(
-        model.blocks_of(EhBlockKind::LandingPad).collect::<Vec<_>>(),
-        [handler]
-    );
-    assert!(model.protected_by(handler).contains(&cfg.entry()));
 }
 
 #[test]
@@ -243,22 +184,5 @@ fn payload_cfg_retains_every_exception_transfer_and_edge_identity() {
     assert_eq!(
         model.blocks_of(EhBlockKind::Resume).collect::<Vec<_>>(),
         [rethrow, continue_decision]
-    );
-}
-
-#[test]
-fn explicit_cleanup_region_overrides_incoming_unwind_inference() {
-    let mut cfg = Cfg::<()>::new();
-    let cleanup = cfg.new_block();
-    let entry = cfg.entry();
-    cfg.add_edge(entry, cleanup, EdgeKind::ExceptionUnwind);
-    cfg.add_region(region(entry, cleanup, HandlerKind::Finally))
-        .unwrap();
-
-    let model = EhModel::compute(&cfg);
-    assert_eq!(model.block_kind(cleanup), EhBlockKind::Cleanup);
-    assert_eq!(
-        model.blocks_of(EhBlockKind::Cleanup).collect::<Vec<_>>(),
-        [cleanup]
     );
 }

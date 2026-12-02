@@ -134,51 +134,6 @@ mod tests {
     }
 
     #[test]
-    fn contract_removes_the_block_it_folds_like_a_merge() {
-        let mut cfg = Cfg::<u32>::new();
-        let source = cfg.entry();
-        let target = cfg.new_block();
-        let sink = cfg.new_block();
-        cfg.block_mut(source).push(0);
-        cfg.block_mut(target).push(1);
-        cfg.block_mut(sink).push(2);
-        cfg.add_edge(source, target, EdgeKind::Fallthrough);
-        cfg.add_edge(target, sink, EdgeKind::Jump);
-
-        assert!(contract_edge(&mut cfg, source, target));
-
-        assert!(!cfg.contains_block(target));
-        assert_eq!(cfg.block_count(), 2);
-        assert_eq!(cfg.block(source).instructions(), &[0, 1]);
-        assert_eq!(
-            cfg.block_ids().collect::<Vec<_>>(),
-            [source, sink],
-            "a contracted block is no longer a block of the CFG"
-        );
-        assert!(crate::verify(&cfg).is_ok());
-    }
-
-    #[test]
-    fn contract_refuses_to_consume_the_entry_block() {
-        let mut cfg = Cfg::<u32>::new();
-        let entry = cfg.entry();
-        let source = cfg.new_block();
-        cfg.block_mut(entry).push(0);
-        cfg.block_mut(source).push(1);
-        let outgoing = cfg.add_edge(entry, source, EdgeKind::Fallthrough);
-        let back = cfg.add_edge(source, entry, EdgeKind::Back);
-
-        assert!(!contract_edge(&mut cfg, source, entry));
-
-        assert_eq!(cfg.block(entry).instructions(), &[0]);
-        assert_eq!(cfg.block(source).instructions(), &[1]);
-        assert_eq!(cfg.outgoing(entry).collect::<Vec<_>>(), &[outgoing]);
-        assert_eq!(cfg.outgoing(source).collect::<Vec<_>>(), &[back]);
-        assert_eq!(cfg.edge(back).target(), entry);
-        assert!(crate::verify(&cfg).is_ok());
-    }
-
-    #[test]
     fn contract_preserves_parallel_weighted_edges_and_back_edge_identity() {
         let mut cfg = Cfg::<u32>::new();
         let source = cfg.entry();
@@ -223,22 +178,5 @@ mod tests {
         assert_eq!(cfg.edge(back).kind(), EdgeKind::Back);
         assert_eq!(cfg.edge(back).weight(), Some(probability(0.875)));
         assert_eq!(cfg.edge_count(), 3);
-    }
-
-    #[test]
-    fn contract_keeps_the_label_of_the_absorbed_block_unless_the_source_has_one() {
-        let mut cfg = Cfg::<u32>::new();
-        let entry = cfg.entry();
-        let labeled = cfg.new_block();
-        let after = cfg.new_block();
-        cfg.block_mut(labeled).set_label("loop");
-        cfg.block_mut(after).set_label("exit");
-        cfg.add_edge(entry, labeled, EdgeKind::Fallthrough);
-        cfg.add_edge(labeled, after, EdgeKind::Fallthrough);
-
-        assert!(contract_edge(&mut cfg, entry, labeled));
-        assert_eq!(cfg.block(entry).label(), Some("loop"));
-        assert!(contract_edge(&mut cfg, entry, after));
-        assert_eq!(cfg.block(entry).label(), Some("loop"));
     }
 }

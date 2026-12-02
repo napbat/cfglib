@@ -36,7 +36,7 @@ pub(crate) mod shapes;
 pub(crate) use dataflow_inst::{DfInst, df_call, df_def, df_ff, df_throwing, df_use};
 pub(crate) use live_variables::LiveVariables;
 pub(crate) use memory_inst::MemInst;
-pub(crate) use mock_inst::{MockInst, diamond_cfg, ff, ret};
+pub(crate) use mock_inst::{MockInst, ff, ret};
 pub(crate) use protected::protected_region;
 
 /// The edge weight `value`, which must lie in `0.0..=1.0`.
