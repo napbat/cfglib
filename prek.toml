@@ -15,8 +15,8 @@ stages = ["pre-push"]
 
 [[repos.hooks]]
 id = "cargo-clippy"
-name = "cargo clippy --workspace --all-targets"
-entry = "cargo clippy --workspace --all-targets -- -D warnings"
+name = "cargo clippy --workspace --lib"
+entry = "python scripts/lint_cargo.py clippy --workspace --lib -- -D warnings"
 language = "system"
 pass_filenames = false
 always_run = true
@@ -25,7 +25,7 @@ stages = ["pre-push"]
 [[repos.hooks]]
 id = "cargo-clippy-all-features"
 name = "cargo clippy --workspace --all-targets --all-features"
-entry = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+entry = "python scripts/lint_cargo.py clippy --workspace --all-targets --all-features -- -D warnings"
 language = "system"
 pass_filenames = false
 always_run = true

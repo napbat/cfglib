@@ -178,8 +178,10 @@ Follow the Cargo package layout:
 
 Run the checks in two tiers. Run one cargo command at a time.
 
-Before you report a change as complete, run `mise run lint` (the format check, and Clippy with
-default features and with all features) and the tests that read the change:
+Before you report a change as complete, run `mise run lint` (the format check, Clippy of the
+library with default features, and Clippy of every target with all features) and the tests
+that read the change. `mise run lint` and the pre-push hooks run cargo through
+`scripts/lint_cargo.py`, which uses half of the processors and leaves the rest to the user:
 
 ```text
 cargo nextest run --workspace --all-features -E '<filter of the changed modules>'
