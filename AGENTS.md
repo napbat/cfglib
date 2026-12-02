@@ -25,10 +25,9 @@ These rules apply to all agents that change this repository. Obey all rules in a
 
 ## File size: 1000 lines
 
-- Keep each hand-written source file at a maximum of 1000 lines, inline tests included.
+- Keep each source file at a maximum of 1000 lines, inline tests included. `mise run ci`
+  checks it.
 - Split a file before it grows beyond that size. Split by responsibility, not at a random line.
-- If a file is already longer, do not make it longer. Split it as part of a large change.
-- A file marked as generated is exempt.
 
 ## Layout: Cargo package layout
 
@@ -43,7 +42,8 @@ Follow the Cargo package layout:
 
 ## IR boundary
 
-- Keep `ir::llil`, `ir::rtl`, `ir::mlil` and `ir::hlil` language-neutral and trait-only.
+- Keep `ir::llil`, `ir::rtl`, `ir::mlil` and `ir::hlil` language-neutral: traits and shared
+  vocabulary types only, no storage.
 - The library owns the IR traits and the vocabulary that more than one storage or consumer
   shares: the dialect, view and builder traits, the instruction and memory-event traits, and the
   block, edge, region and handler identities.
@@ -82,8 +82,8 @@ Follow the Cargo package layout:
   function returns a standard type (`Vec`, `bool`, `Option`) or a graph; anything with its own
   result type is `Type::compute`.
 - Mark a variant of a function only with these affixes: `try_` (it runs a fallible problem),
-  `_in` (it takes a caller-owned scratch as its first argument) and `_mapped` (it also returns
-  the identity remapping). Do not use `_with`, `_from`, `_of` or `_with_config` as variant
+  `_in` (it takes a caller-owned scratch as its first argument) and `_mapped` (see below). Do
+  not use `_with`, `_from`, `_of` or `_with_config` as variant
   markers: pass a config, a seed descriptor or a view instead. Give a genuinely different
   operation its own name, which may say what it does differently
   (`LoopForest::compute_cycles` finds every cycle, `DominatorTree::compute_certified_in` also
@@ -167,10 +167,25 @@ Follow the Cargo package layout:
   benches, included as `#[path = "..."] pub mod rng;` at the crate root of the target. Do not
   write another generator; add a constructor there when a suite needs a new sequence.
 - Do not remove or weaken a test to make a change pass.
+- Each test must check a behavior that no other test checks: nextest runs each test in a
+  process of its own, and each test binary links the crate graph again. Do not test a derive,
+  a getter or a constant. Write one table test for cases of one function that differ only in
+  their input, and put the name of the row in the failure message.
+- Put an integration test in a module of an existing test binary. Add a new test binary only
+  for a test that needs setup for the whole process.
 
 ## Checks
 
-Make sure that all these checks pass before you report a change as complete:
+Run the checks in two tiers. Run one cargo command at a time.
+
+Before you report a change as complete, run `mise run lint` (the format check, and Clippy with
+default features and with all features) and the tests that read the change:
+
+```text
+cargo nextest run --workspace --all-features -E '<filter of the changed modules>'
+```
+
+Before a merge, run every check with `mise run ci`:
 
 ```text
 cargo fmt --all -- --check
@@ -180,7 +195,12 @@ cargo nextest run --workspace --all-features
 cargo test --workspace --all-features --doc
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo check -p cfglib --all-features --target x86_64-unknown-none
+cargo check -p cfglib --target x86_64-unknown-none
+RUSTFLAGS="--cfg cfglib_bench_alloc" cargo clippy -p cfglib --benches --all-features -- -D warnings -D clippy::pedantic
+cargo run -p cfglib --example control-tree
 ```
 
-`.github/workflows/lint.yml` runs the same checks, the benchmark lints and the `control-tree`
-example.
+`mise run ci` also checks that each `Cargo.toml` has `[lints]` and that no `*.rs` file is longer
+than 1000 lines. If you change a dependency or a `cfg` gate, also run the two
+`x86_64-unknown-none` checks before you report the change: they prove that the crate stays
+`no_std`. `.github/workflows/lint.yml` runs the same checks.
