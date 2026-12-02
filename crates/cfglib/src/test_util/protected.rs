@@ -38,7 +38,7 @@ mod tests {
     use crate::test_util::{df_ff, df_throwing, protected_region};
 
     #[test]
-    fn only_the_protected_block_reaches_the_handler_and_it_unwinds_there() {
+    fn only_the_protected_block_holds_the_code_and_unwinds_to_the_handler() {
         let (cfg, [protected, normal, handler]) =
             protected_region([df_throwing(df_ff("call")), df_ff("after")]);
 
@@ -57,13 +57,6 @@ mod tests {
         assert_eq!(cfg.incoming(normal).count(), 1);
         assert_eq!(cfg.outgoing(normal).count(), 0);
         assert_eq!(cfg.outgoing(handler).count(), 0);
-    }
-
-    #[test]
-    fn the_instructions_land_in_the_protected_block_alone() {
-        let (cfg, [protected, normal, handler]) =
-            protected_region([df_throwing(df_ff("call")), df_ff("after")]);
-
         let unwinding: Vec<_> = cfg
             .block(protected)
             .instructions()

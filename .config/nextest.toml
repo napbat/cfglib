@@ -4,3 +4,12 @@
 [profile.ci]
 # Report every failure in one run instead of stopping at the first.
 fail-fast = false
+
+[profile.slow]
+# The full exhaustive sweeps. The default run checks a deterministic sample of
+# each sweep that is marked `#[ignore = "slow sweep ..."]`; this profile also
+# runs the full sweeps:
+#   cargo nextest run -p cfglib --all-features --profile slow --run-ignored all
+# The numbering sweep of `reducible.rs` takes minutes, so it stays a manual run.
+fail-fast = false
+default-filter = "not test(/every_numbering_of_every_reducible_graph/)"

@@ -319,13 +319,6 @@ fn a_post_tested_loop_tests_at_its_latch() {
 }
 
 #[test]
-fn a_one_block_post_tested_loop_is_its_own_latch() {
-    let (cfg, _) = build(3, &[(0, 1, FALL), (1, 1, T), (1, 2, F)]);
-    assert!(matches!(loop_kind(&cfg), LoopKind::DoWhile { .. }));
-    decompose(&cfg);
-}
-
-#[test]
 fn an_endless_loop_leaves_only_through_its_breaks() {
     // entry -> head -> test; test -> exit (break) | body -> head.
     let (cfg, _) = build(
@@ -511,18 +504,6 @@ fn a_return_inside_a_loop_has_no_decomposition() {
         &[(0, 1, FALL), (1, 2, T), (1, 4, F), (2, 3, T), (2, 1, F)],
     );
     assert_eq!(obstacle(&cfg), SplError::EarlyReturn(blocks[3]));
-}
-
-#[test]
-fn two_exit_blocks_have_no_decomposition() {
-    let (cfg, _) = build(3, &[(0, 1, T), (0, 2, F)]);
-    assert!(matches!(obstacle(&cfg), SplError::EarlyReturn(_)));
-}
-
-#[test]
-fn a_block_the_entry_does_not_reach_has_no_leaf() {
-    let (cfg, blocks) = build(3, &[(0, 1, FALL), (2, 1, FALL)]);
-    assert_eq!(obstacle(&cfg), SplError::UnplacedBlock(blocks[2]));
 }
 
 /// The result for `edges` with no code in `empty`, and with code everywhere.

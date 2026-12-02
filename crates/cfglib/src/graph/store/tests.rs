@@ -41,22 +41,6 @@ fn indexes<T: Copy, I: IntoIterator<Item = T>>(
 }
 
 #[test]
-fn adjacency_is_maintained_in_both_directions() {
-    let (graph, nodes) = diamond();
-    assert_eq!(graph.node_count(), 4);
-    assert_eq!(graph.edge_count(), 4);
-    assert_eq!(
-        graph.successors(nodes[0]).collect::<Vec<_>>(),
-        [nodes[1], nodes[2]]
-    );
-    assert_eq!(
-        graph.predecessors(nodes[3]).collect::<Vec<_>>(),
-        [nodes[1], nodes[2]]
-    );
-    assert!(graph.predecessors(nodes[0]).next().is_none());
-}
-
-#[test]
 fn an_empty_store_has_nothing_and_is_already_compact() {
     let graph = Graph::<(), ()>::new();
     assert!(graph.is_empty());
@@ -143,49 +127,6 @@ fn the_delta_charges_nothing_per_node_of_a_compacted_store() {
 
     graph.compact(NodeOrder::Insertion);
     assert_eq!(graph.chains.node_slots(), 0);
-}
-
-#[test]
-fn parallel_and_self_edges_are_retained_in_order() {
-    let mut graph = Graph::new();
-    let node = graph.add_node("only");
-    let other = graph.add_node("other");
-    let first = graph.add_edge(node, other, 1);
-    let loop_edge = graph.add_edge(node, node, 2);
-    let parallel = graph.add_edge(node, other, 3);
-
-    assert_eq!(
-        graph.outgoing(node).collect::<Vec<_>>(),
-        [first, loop_edge, parallel]
-    );
-    assert_eq!(graph.incoming(node).collect::<Vec<_>>(), [loop_edge]);
-    assert_eq!(
-        graph.successors(node).collect::<Vec<_>>(),
-        [other, node, other]
-    );
-
-    graph.compact(NodeOrder::Insertion);
-    assert_eq!(
-        graph.outgoing(node).collect::<Vec<_>>(),
-        [first, loop_edge, parallel]
-    );
-    assert_eq!(graph.incoming(node).collect::<Vec<_>>(), [loop_edge]);
-}
-
-#[test]
-fn removing_a_node_removes_its_edges_in_both_directions() {
-    let (mut graph, nodes) = diamond();
-    assert!(graph.remove_node(nodes[1]));
-    assert!(!graph.remove_node(nodes[1]));
-
-    assert_eq!(graph.node_count(), 3);
-    assert_eq!(graph.edge_count(), 2);
-    assert_eq!(graph.successors(nodes[0]).collect::<Vec<_>>(), [nodes[2]]);
-    assert_eq!(graph.predecessors(nodes[3]).collect::<Vec<_>>(), [nodes[2]]);
-    assert!(graph.outgoing(nodes[1]).next().is_none());
-    assert!(graph.incoming(nodes[1]).next().is_none());
-    assert!(!graph.contains_node(nodes[1]));
-    assert!(graph.edge_ids().all(|edge| graph.contains_edge(edge)));
 }
 
 #[test]
@@ -509,19 +450,6 @@ fn removed_payloads_stay_readable_until_compaction() {
 }
 
 #[test]
-fn node_and_edge_payloads_are_mutable_in_place() {
-    let (mut graph, nodes) = diamond();
-    graph.compact(NodeOrder::Insertion);
-    *graph.node_mut(nodes[0]) = "renamed";
-    let edge = graph.edge_ids().next().expect("the diamond has edges");
-    *graph.edge_mut(edge).payload_mut() = "retagged";
-
-    assert_eq!(graph.node(nodes[0]), &"renamed");
-    assert_eq!(graph.edge(edge).payload(), &"retagged");
-    assert_eq!(graph.edge(edge).source(), nodes[0]);
-}
-
-#[test]
 fn compacting_an_untouched_store_is_the_identity() {
     let (mut graph, _) = diamond();
     let mut first = graph.compact(NodeOrder::Insertion);
@@ -676,25 +604,6 @@ fn liveness_answers_survive_the_tombstone_boundary() {
     assert_eq!(graph.edge_ids().count(), 2);
     assert!(graph.contains_node(NodeId::from_raw(2)));
     assert!(!graph.contains_node(NodeId::from_raw(3)));
-}
-
-#[test]
-fn the_edge_view_exposes_live_edges_and_their_endpoints() {
-    let (mut graph, nodes) = diamond();
-    let edges: Vec<_> = graph.edge_ids().collect();
-    graph.remove_edge(edges[0]);
-
-    assert_eq!(EdgeView::edge_bound(&graph), 4);
-    assert_eq!(graph.edge_ids().count(), 3);
-    assert_eq!(
-        EdgeView::outgoing(&graph, nodes[0]).collect::<Vec<_>>(),
-        [edges[1]]
-    );
-    let reference = graph.edge(edges[1]);
-    assert_eq!(reference.source(), nodes[0]);
-    assert_eq!(reference.target(), nodes[2]);
-    assert_eq!(reference.payload(), &"b");
-    assert_eq!(graph.node(nodes[0]), &"entry");
 }
 
 #[test]

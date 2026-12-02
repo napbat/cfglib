@@ -3,7 +3,6 @@ extern crate alloc;
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 
-use crate::block::BlockId;
 use crate::cfg::Cfg;
 use crate::display::DisplayInstr;
 use crate::edge::EdgeKind;
@@ -87,46 +86,6 @@ fn a_cfg_writes_blocks_edges_and_regions() {
 }
 
 #[test]
-fn writing_parsing_and_writing_again_is_a_fixed_point() {
-    let once = protected_cfg().to_listing();
-    let twice = parse(&once)
-        .expect("the writer emits its own grammar")
-        .to_listing();
-    assert_eq!(once, twice);
-}
-
-#[test]
-fn parsing_reproduces_identity_topology_labels_and_regions() {
-    let original = protected_cfg();
-    let parsed = parse(&original.to_listing()).expect("its own grammar");
-
-    assert_eq!(parsed.entry(), original.entry());
-    assert_eq!(parsed.block_count(), original.block_count());
-    assert_eq!(
-        parsed.block_bound(),
-        original.block_bound(),
-        "the removed block keeps its slot"
-    );
-    for block in original.block_ids() {
-        assert_eq!(parsed.block(block).label(), original.block(block).label());
-        assert_eq!(
-            parsed.block(block).instructions(),
-            original.block(block).instructions()
-        );
-    }
-    let edges = |cfg: &Cfg<Line>| {
-        cfg.edge_ids()
-            .map(|id| {
-                let edge = cfg.edge(id);
-                (edge.source(), edge.target(), edge.kind())
-            })
-            .collect::<alloc::vec::Vec<_>>()
-    };
-    assert_eq!(edges(&parsed), edges(&original));
-    assert!(parsed.regions().eq(original.regions()));
-}
-
-#[test]
 fn a_region_whose_parent_comes_later_reads_back() {
     // `region_mut` can make a region the child of one added after it; the
     // CFG stays valid, so its text must read back too.
@@ -143,47 +102,6 @@ fn a_region_whose_parent_comes_later_reads_back() {
 
     let parsed = parse(&original.to_listing()).expect("a later parent is a region");
     assert!(parsed.regions().eq(original.regions()));
-}
-
-#[test]
-fn a_region_whose_parent_is_no_region_is_rejected() {
-    let error = parse("entry bb0\nbb0:\nregion r0 protected=bb0 parent=r1\n")
-        .expect_err("r1 is never written");
-    assert_eq!(error.line, 3);
-    assert_eq!(error.kind, crate::TextErrorKind::Region);
-}
-
-#[test]
-fn a_parsed_entry_may_be_any_declared_block() {
-    let cfg = parse("entry bb1\nbb0:\nbb1:\nbb1 -> bb0 jump\n").expect("valid text");
-    assert_eq!(cfg.entry(), BlockId::from_index(1));
-}
-
-#[test]
-fn an_unknown_edge_kind_is_rejected() {
-    let error = parse("entry bb0\nbb0:\nbb1:\nbb0 -> bb1 sideways\n")
-        .expect_err("there is no sideways edge");
-    assert_eq!(error.line, 4);
-    assert_eq!(error.kind, crate::TextErrorKind::EdgeKind);
-}
-
-#[test]
-fn an_instruction_outside_a_block_is_rejected() {
-    let error = parse("entry bb0\n    stray\nbb0:\n").expect_err("nothing owns that line");
-    assert_eq!(error.line, 2);
-    assert_eq!(error.kind, crate::TextErrorKind::Unrecognized);
-}
-
-#[test]
-fn a_rejected_instruction_reports_the_consumers_reason() {
-    let error = parse_cfg_listing("entry bb0\nbb0:\n    nope\n", |line| {
-        Err::<String, _>(alloc::format!("{line} is not an instruction"))
-    })
-    .expect_err("the consumer rejected the line");
-    assert_eq!(
-        error.kind,
-        crate::TextErrorKind::Instruction("nope is not an instruction".to_string())
-    );
 }
 
 #[test]

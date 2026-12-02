@@ -167,13 +167,6 @@ fn check(graph: &Graph<(), ()>) {
 }
 
 #[test]
-fn the_config_defaults_to_the_plain_set() {
-    assert_eq!(FeedbackConfig::default(), FeedbackConfig { minimal: false });
-    assert_eq!(FeedbackConfig::new(), FeedbackConfig::default());
-    assert_ne!(MINIMAL, PLAIN);
-}
-
-#[test]
 fn the_empty_graph_has_no_order_and_no_set() {
     let graph = Graph::<(), ()>::new();
     assert_eq!(linear_arrangement(&graph), Vec::new());

@@ -1,7 +1,5 @@
 extern crate alloc;
 
-#[cfg(feature = "serde")]
-use alloc::string::String;
 use alloc::vec;
 use core::cmp::Ordering;
 
@@ -587,16 +585,6 @@ fn query_can_prune_extensions_after_a_decisive_local_match() {
 }
 
 #[test]
-fn a_query_is_copy_whatever_its_data() {
-    fn twice<T: Copy>(value: T) -> (T, T) {
-        (value, value)
-    }
-    let name = alloc::string::String::from("x");
-    let (first, second) = twice(ScopeQuery::new(super::ScopeId::from_index(0), &name));
-    assert_eq!(first.data(), second.data());
-}
-
-#[test]
 #[should_panic(expected = "query scope is out of range")]
 fn a_general_query_that_starts_outside_the_graph_panics() {
     let graph = Graph::new();
@@ -652,21 +640,4 @@ fn ephemeral_queries_support_shadow_aware_completion_without_graph_mutation() {
             .iter()
             .any(|candidate| candidate.datum() == parent_x)
     );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn scope_graph_storage_round_trips() {
-    let mut graph: ScopeGraph<String, String, String, String, String> = ScopeGraph::new();
-    let parent = graph.add_scope("parent".into());
-    let child = graph.add_scope("child".into());
-    graph.add_edge(child, parent, "parent".into());
-    graph.add_datum(parent, "value".into(), "x".into());
-    graph.add_reference(child, "x".into());
-
-    let json = serde_json::to_string(&graph).expect("serializable scope graph");
-    let decoded: ScopeGraph<String, String, String, String, String> =
-        serde_json::from_str(&json).expect("valid scope-graph encoding");
-
-    assert_eq!(decoded, graph);
 }

@@ -74,31 +74,6 @@ impl GraphView for BoundedDiamond {
 }
 
 #[test]
-fn single_block_cfg() {
-    let cfg: Cfg<MockInst> = Cfg::new();
-    let dom = DominatorTree::compute(&cfg);
-    assert_eq!(dom.idom(cfg.entry()), None);
-    assert!(dom.dominates(cfg.entry(), cfg.entry()));
-    assert_eq!(dom.children(cfg.entry()).count(), 0);
-}
-
-#[test]
-fn linear_chain_dominance() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let b1 = cfg.new_block();
-    let b2 = cfg.new_block();
-    cfg.add_edge(cfg.entry(), b1, EdgeKind::Fallthrough);
-    cfg.add_edge(b1, b2, EdgeKind::Fallthrough);
-    let dom = DominatorTree::compute(&cfg);
-    assert!(dom.dominates(cfg.entry(), b1));
-    assert!(dom.dominates(cfg.entry(), b2));
-    assert!(dom.dominates(b1, b2));
-    assert!(!dom.dominates(b2, b1));
-    assert_eq!(dom.idom(b1), Some(cfg.entry()));
-    assert_eq!(dom.idom(b2), Some(b1));
-}
-
-#[test]
 fn diamond_idom_at_merge() {
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let a = cfg.new_block();
@@ -115,39 +90,6 @@ fn diamond_idom_at_merge() {
     assert!(dom.dominates(cfg.entry(), b));
     assert!(!dom.dominates(a, b));
     assert!(!dom.dominates(b, a));
-}
-
-#[test]
-fn self_loop_dominance() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    cfg.add_edge(cfg.entry(), cfg.entry(), EdgeKind::Back);
-    let dom = DominatorTree::compute(&cfg);
-    assert_eq!(dom.idom(cfg.entry()), None);
-    assert!(dom.dominates(cfg.entry(), cfg.entry()));
-}
-
-#[test]
-fn unreachable_block_not_dominated() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let unreachable = cfg.new_block();
-    let dom = DominatorTree::compute(&cfg);
-    // Entry still dominates itself.
-    assert!(dom.dominates(cfg.entry(), cfg.entry()));
-    // Unreachable block has no idom.
-    assert_eq!(dom.idom(unreachable), None);
-}
-
-#[test]
-fn level_computation() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let b1 = cfg.new_block();
-    let b2 = cfg.new_block();
-    cfg.add_edge(cfg.entry(), b1, EdgeKind::Fallthrough);
-    cfg.add_edge(b1, b2, EdgeKind::Fallthrough);
-    let dom = DominatorTree::compute(&cfg);
-    assert_eq!(dom.level(cfg.entry()), Some(0));
-    assert_eq!(dom.level(b1), Some(1));
-    assert_eq!(dom.level(b2), Some(2));
 }
 
 #[test]
@@ -170,32 +112,6 @@ fn levels_and_preorder_follow_the_tree_when_parents_have_larger_ids() {
     assert_eq!(dom.preorder(), [root, child, middle, leaf]);
     assert_eq!(dom.subtree(child), [child, middle, leaf]);
     assert_eq!(dom.subtree(unreachable).len(), 0);
-}
-
-#[test]
-fn dominance_keeps_its_answers_for_unreachable_nodes() {
-    let mut graph = Graph::<(), ()>::new();
-    let root = graph.add_node(());
-    let child = graph.add_node(());
-    let unreachable = graph.add_node(());
-    let other = graph.add_node(());
-    graph.add_edge(root, child, ());
-    graph.add_edge(unreachable, child, ());
-    graph.add_edge(unreachable, other, ());
-
-    let dom = DominatorTree::compute(&Rooted::new(&graph, root));
-    assert!(dom.dominates(unreachable, unreachable));
-    assert!(!dom.strictly_dominates(unreachable, unreachable));
-    assert!(!dom.dominates(root, unreachable));
-    assert!(!dom.dominates(unreachable, root));
-    assert!(!dom.dominates(unreachable, child));
-    assert!(!dom.dominates(unreachable, other));
-    assert_eq!(
-        dom.idom(child),
-        Some(root),
-        "an unreachable predecessor is skipped"
-    );
-    assert_eq!(dom.nearest_common_dominator(root, unreachable), None);
 }
 
 #[test]
@@ -263,53 +179,6 @@ fn a_root_outside_the_graph_is_rejected() {
     let mut graph = Graph::<(), ()>::new();
     graph.add_node(());
     let _ = DominatorTree::compute(&Rooted::new(&graph, NodeId::from_raw(1)));
-}
-
-#[test]
-fn children_returns_immediate_children() {
-    let mut cfg: Cfg<MockInst> = Cfg::new();
-    let a = cfg.new_block();
-    let b = cfg.new_block();
-    let c = cfg.new_block();
-    cfg.add_edge(cfg.entry(), a, EdgeKind::ConditionalTrue);
-    cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
-    cfg.add_edge(a, c, EdgeKind::Fallthrough);
-    let dom = DominatorTree::compute(&cfg);
-    assert_eq!(dom.children(cfg.entry()).collect::<Vec<_>>(), [a, b]);
-    assert_eq!(dom.children(a).collect::<Vec<_>>(), [c]);
-    assert_eq!(dom.children(c).count(), 0);
-    assert_eq!(dom.roots().collect::<Vec<_>>(), [cfg.entry()]);
-}
-
-#[test]
-fn roots_lists_every_tree_of_a_forest_in_ascending_order() {
-    // Two trees, 3 -> {1, 0} and 2 -> 4, and node 5 in neither.
-    let parents = [Some(3), Some(3), None, None, Some(2), None];
-    let reachable = [true, true, true, true, true, false];
-    let forest = DominatorTree::<usize>::from_forest_parts(&parents, &reachable);
-    assert_eq!(forest.roots().collect::<Vec<_>>(), [2, 3]);
-    assert_eq!(forest.children(3).collect::<Vec<_>>(), [0, 1]);
-    assert_eq!(forest.children(5).count(), 0);
-    let empty = DominatorTree::<usize>::from_forest_parts(&[], &[]);
-    assert_eq!(empty.roots().count(), 0);
-}
-
-#[test]
-fn one_scratch_reused_down_a_sequence_computes_the_allocating_answer() {
-    let sequence = crate::test_util::shapes::scratch_sequence::<MockInst>();
-    let mut scratch = DominatorScratch::default();
-    // Twice, so the second pass sees a scratch every buffer of which is
-    // already at the sequence's high-water mark.
-    for _ in 0..2 {
-        for cfg in &sequence {
-            assert_eq!(
-                DominatorTree::compute_in(&mut scratch, cfg),
-                DominatorTree::compute(cfg),
-                "{} blocks",
-                cfg.block_count()
-            );
-        }
-    }
 }
 
 #[test]

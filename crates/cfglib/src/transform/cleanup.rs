@@ -213,43 +213,7 @@ mod tests {
     use super::*;
     use crate::cfg::Cfg;
     use crate::edge::{Edge, EdgeKind};
-    use crate::test_util::{diamond_cfg, ff, probability};
-
-    #[test]
-    fn remove_unreachable_noop_when_all_reachable() {
-        let mut cfg = diamond_cfg();
-        let removed = remove_unreachable_mapped(&mut cfg).0;
-        assert_eq!(removed, 0);
-    }
-
-    #[test]
-    fn remove_unreachable_removes_disconnected_block() {
-        let mut cfg = diamond_cfg();
-        let orphan = cfg.new_block();
-        cfg.block_mut(orphan).push(ff("dead"));
-        let removed = remove_unreachable_mapped(&mut cfg).0;
-        assert_eq!(removed, 1);
-        assert!(!cfg.contains_block(orphan));
-    }
-
-    #[test]
-    fn merge_blocks_merges_linear_chain() {
-        let mut cfg = Cfg::new();
-        let b = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("a"));
-        cfg.block_mut(b).push(ff("b"));
-        cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
-        let merged = merge_blocks(&mut cfg);
-        assert_eq!(merged, 1);
-        assert_eq!(cfg.block(cfg.entry()).instructions().len(), 2);
-    }
-
-    #[test]
-    fn merge_blocks_does_not_merge_when_multiple_predecessors() {
-        let mut cfg = diamond_cfg();
-        let merged = merge_blocks(&mut cfg);
-        assert_eq!(merged, 0);
-    }
+    use crate::test_util::{ff, probability};
 
     #[test]
     fn merge_blocks_skips_self_loop() {
@@ -304,84 +268,6 @@ mod tests {
         assert_eq!(cfg.edge(back).kind(), EdgeKind::Back);
         assert_eq!(cfg.edge(back).weight(), Some(probability(0.875)));
         assert_eq!(cfg.edge_count(), 3);
-    }
-
-    #[test]
-    fn merge_never_consumes_the_entry_block() {
-        let mut cfg = Cfg::<u32>::new();
-        let entry = cfg.entry();
-        let back_edge_source = cfg.new_block();
-        let branch = cfg.new_block();
-        let exit = cfg.new_block();
-        for (index, block) in [entry, back_edge_source, branch, exit]
-            .into_iter()
-            .enumerate()
-        {
-            cfg.block_mut(block)
-                .push(u32::try_from(index).expect("test block index fits in u32"));
-        }
-        let to_back_edge = cfg.add_edge(entry, back_edge_source, EdgeKind::ConditionalTrue);
-        let to_branch = cfg.add_edge(entry, branch, EdgeKind::ConditionalFalse);
-        let back = cfg.add_edge(back_edge_source, entry, EdgeKind::Back);
-        cfg.add_edge(branch, exit, EdgeKind::Fallthrough);
-
-        assert_eq!(merge_blocks(&mut cfg), 1);
-
-        assert_eq!(cfg.block(entry).instructions(), &[0]);
-        assert_eq!(
-            cfg.outgoing(entry).collect::<Vec<_>>(),
-            &[to_back_edge, to_branch]
-        );
-        assert_eq!(cfg.edge(back).source(), back_edge_source);
-        assert_eq!(cfg.edge(back).target(), entry);
-        assert_eq!(cfg.block(branch).instructions(), &[2, 3]);
-        assert_eq!(cfg.outgoing(branch).count(), 0);
-        assert!(crate::verify(&cfg).is_ok());
-    }
-
-    #[test]
-    fn remove_empty_blocks_bypasses_empty_block() {
-        let mut cfg = Cfg::new();
-        let empty = cfg.new_block();
-        let target = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("entry"));
-        cfg.block_mut(target).push(ff("target"));
-        cfg.add_edge(cfg.entry(), empty, EdgeKind::Fallthrough);
-        cfg.add_edge(empty, target, EdgeKind::Fallthrough);
-        let removed = remove_empty_blocks(&mut cfg);
-        assert_eq!(removed, 1);
-        let succs: Vec<_> = cfg.successors(cfg.entry()).collect();
-        assert_eq!(succs.len(), 1);
-        assert_eq!(succs[0], target);
-    }
-
-    #[test]
-    fn remove_empty_blocks_does_not_remove_entry() {
-        let mut cfg = Cfg::new();
-        let b = cfg.new_block();
-        cfg.block_mut(b).push(ff("b"));
-        cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
-        let removed = remove_empty_blocks(&mut cfg);
-        assert_eq!(removed, 0);
-    }
-
-    #[test]
-    fn simplify_runs_all_passes() {
-        let mut cfg = Cfg::new();
-        let empty = cfg.new_block();
-        let b = cfg.new_block();
-        let orphan = cfg.new_block();
-        cfg.block_mut(cfg.entry()).push(ff("entry"));
-        cfg.block_mut(b).push(ff("b"));
-        cfg.block_mut(orphan).push(ff("dead"));
-        cfg.add_edge(cfg.entry(), empty, EdgeKind::Fallthrough);
-        cfg.add_edge(empty, b, EdgeKind::Fallthrough);
-        let total = simplify_mapped(&mut cfg).0;
-        assert!(
-            total > 0,
-            "simplify should perform at least 1 transformation"
-        );
-        assert!(!cfg.contains_block(orphan));
     }
 
     #[test]

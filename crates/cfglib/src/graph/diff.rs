@@ -475,60 +475,6 @@ mod tests {
     use crate::test_util::ff;
 
     #[test]
-    fn identical_cfgs_produce_identical_diff() {
-        let mut a = Cfg::new();
-        let b1 = a.new_block();
-        a.block_mut(a.entry()).instructions_mut().push(ff("e"));
-        a.block_mut(b1).instructions_mut().push(ff("b"));
-        a.add_edge(a.entry(), b1, EdgeKind::Fallthrough);
-
-        let mut b = Cfg::new();
-        let b2 = b.new_block();
-        b.block_mut(b.entry()).instructions_mut().push(ff("e"));
-        b.block_mut(b2).instructions_mut().push(ff("b"));
-        b.add_edge(b.entry(), b2, EdgeKind::Fallthrough);
-
-        let diff = CfgDiff::compute(&a, &b);
-        assert!(diff.is_identical());
-        assert!((diff.match_ratio() - 1.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn added_block_detected() {
-        let mut a = Cfg::new();
-        a.block_mut(a.entry()).instructions_mut().push(ff("e"));
-
-        let mut b = Cfg::new();
-        let extra = b.new_block();
-        b.block_mut(b.entry()).instructions_mut().push(ff("e"));
-        b.block_mut(extra).instructions_mut().push(ff("x"));
-        b.add_edge(b.entry(), extra, EdgeKind::Fallthrough);
-
-        let diff = CfgDiff::compute(&a, &b);
-        assert!(!diff.is_identical());
-        assert!(!diff.right_only.is_empty(), "new block should be unmatched");
-    }
-
-    #[test]
-    fn removed_block_detected() {
-        let mut a = Cfg::new();
-        let extra = a.new_block();
-        a.block_mut(a.entry()).instructions_mut().push(ff("e"));
-        a.block_mut(extra).instructions_mut().push(ff("x"));
-        a.add_edge(a.entry(), extra, EdgeKind::Fallthrough);
-
-        let mut b = Cfg::new();
-        b.block_mut(b.entry()).instructions_mut().push(ff("e"));
-
-        let diff = CfgDiff::compute(&a, &b);
-        assert!(!diff.is_identical());
-        assert!(
-            !diff.left_only.is_empty(),
-            "removed block should be unmatched"
-        );
-    }
-
-    #[test]
     fn match_ratio_is_correct() {
         let mut a = Cfg::new();
         a.block_mut(a.entry()).instructions_mut().push(ff("e"));

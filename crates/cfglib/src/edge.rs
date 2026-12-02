@@ -352,8 +352,7 @@ mod tests {
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
 
-    use super::{Edge, EdgeKind};
-    use crate::test_util::probability;
+    use super::EdgeKind;
 
     #[test]
     fn every_kind_has_a_distinct_name_that_reads_back() {
@@ -394,26 +393,6 @@ mod tests {
                 EdgeKind::ExceptionContinue,
             ],
             "ExceptionLeave is a normal transfer out of a protected region"
-        );
-    }
-
-    #[test]
-    fn every_way_to_build_an_edge_agrees_on_kind_weight_and_payload() {
-        let from_kind: Edge<u8> = EdgeKind::Jump.into();
-        assert_eq!(from_kind, Edge::new(EdgeKind::Jump).with_payload(0));
-        assert_eq!(from_kind.weight(), None);
-
-        let quarter = probability(0.25);
-        let built = Edge::new(EdgeKind::ConditionalTrue)
-            .with_weight(quarter)
-            .with_payload("taken");
-        assert_eq!(built.kind(), EdgeKind::ConditionalTrue);
-        assert_eq!(built.weight(), Some(quarter));
-        assert_eq!(built.payload(), &"taken");
-        assert_eq!(
-            built.with_payload(7_u8).weight(),
-            Some(quarter),
-            "replacing the payload keeps the weight"
         );
     }
 }

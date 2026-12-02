@@ -419,16 +419,22 @@ fn with_region(
     .unwrap();
 }
 
-#[test]
-fn every_small_graph_with_a_handler_keeps_every_owned_block() {
-    // Three blocks, every terminator, every region: any guarded block, any
-    // pad, any extent, with and without an exception edge into the pad, and
-    // with any one block empty. Gotos to an empty block dangle by design;
-    // `check` holds every other label to resolve. A block the caller treats
-    // as empty gives the tree of a graph where it really is.
+/// Check every `stride`-th graph of three blocks, in the order of
+/// `for_each_graph`, with every region: any guarded block, any pad, any
+/// extent, with and without an exception edge into the pad, and with any one
+/// block empty. Gotos to an empty block dangle by design; `check` holds every
+/// other label to resolve. A block the caller treats as empty gives the tree
+/// of a graph where it really is.
+fn check_small_graphs_with_a_handler(stride: usize) {
     let count = 3;
     let all = terminators(count, &[Fallthrough, Back], false);
+    let mut index = 0_usize;
     for_each_graph(count, &all, |picked: &[Terminator]| {
+        let sampled = index.is_multiple_of(stride);
+        index += 1;
+        if !sampled {
+            return;
+        }
         for protected in 0..count {
             // A pad and its extent lie outside the blocks the region guards.
             for handler in (0..count).filter(|&block| block != protected) {
@@ -477,6 +483,20 @@ fn every_small_graph_with_a_handler_keeps_every_owned_block() {
             }
         }
     });
+}
+
+#[test]
+fn every_seventh_small_graph_with_a_handler_keeps_every_owned_block() {
+    // A deterministic seventh of the full sweep below, which takes about
+    // 20 s. The 16 terminators are coprime to 7, so the sample takes every
+    // terminator in every block.
+    check_small_graphs_with_a_handler(7);
+}
+
+#[test]
+#[ignore = "slow sweep (about 20 s); the default run checks every seventh graph"]
+fn every_small_graph_with_a_handler_keeps_every_owned_block() {
+    check_small_graphs_with_a_handler(1);
 }
 
 /// A graph of five to nine blocks with one or two regions whose pads are

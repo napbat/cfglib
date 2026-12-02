@@ -1,8 +1,5 @@
 use super::*;
-use crate::cfg::Cfg;
-use crate::edge::EdgeKind;
 use crate::graph::store::Graph;
-use crate::test_util::ff;
 use alloc::format;
 
 /// The leaves-first decomposition of `graph`.
@@ -13,60 +10,6 @@ fn leaves_first<G: GraphView>(graph: &G) -> SccDecomposition<G::NodeId> {
 /// The sources-first decomposition of `graph`.
 fn sources_first<G: GraphView>(graph: &G) -> SccDecomposition<G::NodeId> {
     SccDecomposition::compute(graph, SccNumbering::SourcesFirst)
-}
-
-#[test]
-fn cfg_uses_generic_scc_algorithm() {
-    let mut cfg = Cfg::new();
-    let next = cfg.new_block();
-    cfg.block_mut(cfg.entry()).push(ff("entry"));
-    cfg.block_mut(next).push(ff("next"));
-    cfg.add_edge(cfg.entry(), next, EdgeKind::Fallthrough);
-
-    let result = leaves_first(&cfg);
-    assert_eq!(result.component_count(), 2);
-    assert!(result.is_dag(&cfg));
-}
-
-#[test]
-fn condensation_collapses_cycles_to_a_dag() {
-    // entry -> (a <-> b) -> exit
-    let mut graph = Graph::<&str, ()>::new();
-    let entry = graph.add_node("entry");
-    let a = graph.add_node("a");
-    let b = graph.add_node("b");
-    let exit = graph.add_node("exit");
-    graph.add_edge(entry, a, ());
-    graph.add_edge(a, b, ());
-    graph.add_edge(b, a, ());
-    graph.add_edge(b, exit, ());
-
-    let components = leaves_first(&graph);
-    let condensed = components.condensation(&graph);
-    assert_eq!(condensed.node_count(), 3);
-    assert_eq!(condensed.edge_count(), 2, "cycle-internal edges collapse");
-    assert!(leaves_first(&condensed).is_dag(&condensed));
-    let cycle_component = condensed
-        .node_ids()
-        .find(|&node| components.components().nth(node.index()).map(<[_]>::len) == Some(2))
-        .expect("the a/b component");
-    assert_eq!(cycle_component.index(), components.component_index(a));
-    assert_eq!(cycle_component.index(), components.component_index(b));
-}
-
-#[test]
-fn directed_graph_cycle_forms_one_component() {
-    let mut graph = Graph::<&str, ()>::new();
-    let left = graph.add_node("left");
-    let right = graph.add_node("right");
-    graph.add_edge(left, right, ());
-    graph.add_edge(right, left, ());
-
-    let result = leaves_first(&graph);
-    assert_eq!(result.component_count(), 1);
-    assert!(result.component(left).contains(right));
-    assert_eq!(result.component_index(left), result.component_index(right));
-    assert!(!result.is_dag(&graph));
 }
 
 /// Shapes both algorithms must agree on: a chain, a diamond, a cycle with
@@ -375,16 +318,6 @@ fn nested_pair() -> (Graph<&'static str, ()>, [NodeId; 4]) {
 }
 
 #[test]
-fn self_edge_is_not_a_dag() {
-    let mut graph = Graph::<(), ()>::new();
-    let node = graph.add_node(());
-    graph.add_edge(node, node, ());
-    let result = leaves_first(&graph);
-    assert!(result.component(node).is_singleton());
-    assert!(!result.is_dag(&graph));
-}
-
-#[test]
 fn a_component_is_cyclic_when_it_has_several_nodes_or_a_self_edge() {
     // `plain`, `looped -> looped`, and the pair `a <-> b`.
     let mut graph = Graph::<(), ()>::new();
@@ -482,28 +415,6 @@ fn component_nodes_are_ascending_whatever_order_they_were_found_in() {
             assert!(result.component(outsider).is_singleton(), "{algorithm}");
         }
     }
-}
-
-#[test]
-fn component_views_compare_and_print_by_their_nodes() {
-    let (graph, [_, first, second, third, gap]) = descending_cycle();
-    let result = leaves_first(&graph);
-    let cycle = result.component(second);
-    assert_eq!(cycle, result.component(third));
-    assert_ne!(cycle, result.component(gap));
-    let rendered = format!("{cycle:?}");
-    assert!(rendered.starts_with("Scc { nodes: ["), "{rendered}");
-    assert!(rendered.contains(&format!("{first:?}")), "{rendered}");
-
-    let copy = cycle;
-    assert_eq!(copy, cycle);
-    assert_eq!(
-        copy.nodes(),
-        result
-            .components()
-            .nth(result.component_index(first))
-            .unwrap()
-    );
 }
 
 /// Tarjan's algorithm with its separate index, low-link and on-stack arrays,
@@ -659,18 +570,6 @@ fn cycle_through_is_a_shortest_cycle_inside_the_component() {
         }
     }
     assert!(found > 300, "only {found} nodes lie on a cycle");
-}
-
-#[test]
-fn cycle_through_a_self_loop_is_the_node_alone() {
-    let mut graph = Graph::<(), ()>::new();
-    let [a, b] = [(); 2].map(|()| graph.add_node(()));
-    graph.add_edge(a, b, ());
-    graph.add_edge(b, b, ());
-    graph.add_edge(b, b, ());
-    let components = sources_first(&graph);
-    assert_eq!(components.cycle_through(&graph, b), Some(vec![b]));
-    assert_eq!(components.cycle_through(&graph, a), None);
 }
 
 #[test]

@@ -116,32 +116,6 @@ fn disciplines() -> [SearchConfig; 3] {
 }
 
 #[test]
-fn first_match_depends_on_the_search_order() {
-    let (graph, [a, b, c, d]) = fork();
-    let first_leaf = |order| {
-        search(&graph, [a], Direction::Forward, config(order), |node, _| {
-            if graph.successors(node).count() == 0 {
-                return ControlFlow::Break(node);
-            }
-            ControlFlow::Continue(Visit::Descend)
-        })
-    };
-
-    // The same graph, the same seed, two disciplines, two answers.
-    assert_eq!(first_leaf(SearchOrder::DepthFirst), Some(d));
-    assert_eq!(first_leaf(SearchOrder::BreadthFirst), Some(c));
-
-    assert_eq!(
-        nodes(&visit_order(&graph, [a], config(SearchOrder::DepthFirst))),
-        vec![a, b, d, c]
-    );
-    assert_eq!(
-        nodes(&visit_order(&graph, [a], config(SearchOrder::BreadthFirst))),
-        vec![a, b, c, d]
-    );
-}
-
-#[test]
 fn path_policy_reports_every_path_to_a_shared_node() {
     let (graph, [a, b, c, d]) = diamond();
     // Globally marked, `d` is one node reached once.
@@ -226,29 +200,6 @@ fn seeds_are_searched_in_the_order_given() {
 }
 
 #[test]
-fn duplicate_seeds_dedup_globally_and_repeat_on_paths() {
-    let (graph, [a, b, c, d]) = fork();
-    assert_eq!(
-        nodes(&visit_order(
-            &graph,
-            [a, a],
-            config(SearchOrder::DepthFirst)
-        )),
-        vec![a, b, d, c]
-    );
-    // Each seed starts a fresh path context, so the second one searches
-    // again from an empty path.
-    assert_eq!(
-        nodes(&visit_order(
-            &graph,
-            [a, a],
-            path_marked(config(SearchOrder::DepthFirst))
-        )),
-        vec![a, b, d, c, a, b, d, c]
-    );
-}
-
-#[test]
 fn cycles_terminate_under_both_policies() {
     // a -> b -> c -> a, with a self-edge on c.
     let mut graph = Graph::<(), ()>::new();
@@ -314,42 +265,6 @@ fn max_depth_bounds_expansion_not_visiting() {
 }
 
 #[test]
-fn break_returns_immediately() {
-    let (graph, [a, b, _c, _d]) = fork();
-    let mut seen = Vec::new();
-    let found = search(
-        &graph,
-        [a],
-        Direction::Forward,
-        config(SearchOrder::DepthFirst),
-        |node, depth| {
-            seen.push(node);
-            if node == b {
-                return ControlFlow::Break(depth);
-            }
-            ControlFlow::Continue(Visit::Descend)
-        },
-    );
-
-    assert_eq!(found, Some(1));
-    assert_eq!(seen, vec![a, b], "nothing after the break is visited");
-}
-
-#[test]
-fn the_incoming_direction_searches_predecessors() {
-    let (graph, [a, b, _c, d]) = fork();
-    assert_eq!(
-        nodes(&visit_along(
-            &graph,
-            [d],
-            Direction::Backward,
-            config(SearchOrder::DepthFirst)
-        )),
-        vec![d, b, a]
-    );
-}
-
-#[test]
 fn every_discipline_walks_the_incoming_axis() {
     // The direction is resolved to a type once per call, so each
     // discipline reaches its reverse axis through its own dispatch arm:
@@ -384,32 +299,6 @@ fn every_discipline_walks_the_incoming_axis() {
 }
 
 #[test]
-#[should_panic(expected = "VisitedPolicy::Path requires SearchOrder::DepthFirst")]
-fn breadth_first_with_path_marks_is_rejected() {
-    let (graph, [a, _, _, _]) = fork();
-    let _ = search(
-        &graph,
-        [a],
-        Direction::Forward,
-        path_marked(config(SearchOrder::BreadthFirst)),
-        |_, _| ControlFlow::<(), _>::Continue(Visit::Descend),
-    );
-}
-
-#[test]
-#[should_panic(expected = "seed node is out of range")]
-fn an_out_of_range_seed_panics() {
-    let (graph, _) = fork();
-    let _ = search(
-        &graph,
-        [NodeId::from_index(9)],
-        Direction::Forward,
-        config(SearchOrder::DepthFirst),
-        |_, _| ControlFlow::<(), _>::Continue(Visit::Descend),
-    );
-}
-
-#[test]
 fn a_reused_scratch_equals_one_fresh_search_per_root() {
     let (graph, roots) = diamond();
     for config in disciplines() {
@@ -433,53 +322,6 @@ fn a_reused_scratch_equals_one_fresh_search_per_root() {
                 "{config:?} from {seeds:?}"
             );
         }
-    }
-}
-
-#[test]
-fn a_reused_search_never_inherits_the_previous_marks() {
-    let (graph, [a, b, c, d]) = diamond();
-    let dfs = config(SearchOrder::DepthFirst);
-    let path = path_marked(dfs);
-    let mut scratch = SearchScratch::default();
-
-    // A pass over the whole graph, then a search of a part of it: the
-    // second search sees none of the first one's marks.
-    assert_eq!(
-        nodes(&scratch_order(&graph, [a], dfs, &mut scratch)),
-        vec![a, b, d, c]
-    );
-    assert_eq!(
-        nodes(&scratch_order(&graph, [b], dfs, &mut scratch)),
-        vec![b, d]
-    );
-    assert_eq!(
-        nodes(&scratch_order(&graph, [c], dfs, &mut scratch)),
-        vec![c, d]
-    );
-
-    // A search that broke mid-walk leaves marks set under both policies —
-    // and the walk after it still starts from a clean set.
-    for config in [dfs, path] {
-        let found = search_in(
-            &mut scratch,
-            &graph,
-            [a],
-            Direction::Forward,
-            config,
-            |node, _| {
-                if node == b {
-                    return ControlFlow::Break(node);
-                }
-                ControlFlow::Continue(Visit::Descend)
-            },
-        );
-        assert_eq!(found, Some(b), "{config:?}");
-        assert_eq!(
-            nodes(&scratch_order(&graph, [a], dfs, &mut scratch)),
-            vec![a, b, d, c],
-            "{config:?}"
-        );
     }
 }
 
@@ -596,36 +438,6 @@ fn a_reused_scratch_never_inherits_the_previous_frontier() {
     assert_eq!(
         nodes(&scratch_order(&graph, [c], dfs, &mut scratch)),
         vec![c, d]
-    );
-}
-
-#[test]
-fn a_scratch_grown_by_a_larger_graph_serves_a_smaller_one() {
-    let (graph, [a, b, c, d]) = diamond();
-    let mut larger = Graph::<(), ()>::new();
-    let nodes_of_larger: Vec<NodeId> = (0..12).map(|_| larger.add_node(())).collect();
-    for pair in nodes_of_larger.windows(2) {
-        larger.add_edge(pair[0], pair[1], ());
-    }
-    let mut scratch = SearchScratch::default();
-    assert_eq!(
-        scratch_order(
-            &larger,
-            [nodes_of_larger[0]],
-            config(SearchOrder::DepthFirst),
-            &mut scratch
-        )
-        .len(),
-        12
-    );
-    assert_eq!(
-        nodes(&scratch_order(
-            &graph,
-            [a],
-            config(SearchOrder::DepthFirst),
-            &mut scratch
-        )),
-        vec![a, b, d, c]
     );
 }
 

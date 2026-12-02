@@ -219,32 +219,33 @@ mod tests {
     }
 
     #[test]
-    fn compaction_renumbers_every_block_the_exception_metadata_names() {
-        let (mut cfg, payloads) = sparse_metadata();
-        assert!(!cfg.is_dense());
-        cfg.compact(NodeOrder::Insertion);
-        assert!(cfg.is_dense());
-        assert_denotes(&cfg, payloads);
-    }
-
-    #[test]
-    fn ordered_compaction_renumbers_every_block_the_exception_metadata_names() {
+    fn compaction_in_every_order_renumbers_every_block_the_exception_metadata_names() {
         let (cfg, payloads) = sparse_metadata();
+        assert!(!cfg.is_dense());
         let entry = cfg.entry();
         // A rotation moves every block, yet keeps the handler body's two
         // members in the relative order `assert_denotes` reads a set in.
         let mut rotated: Vec<BlockId> = cfg.graph.node_ids().collect();
         rotated.rotate_left(4);
         let rotated_entry = rotated.len() - 4;
-        for (order, entry_index) in [
-            (NodeOrder::ReversePostorder(&[entry]), 0),
-            (NodeOrder::Explicit(&rotated), rotated_entry),
+        for (id, order, entry_index) in [
+            ("insertion", NodeOrder::Insertion, 0),
+            (
+                "reverse postorder",
+                NodeOrder::ReversePostorder(&[entry]),
+                0,
+            ),
+            (
+                "explicit rotation",
+                NodeOrder::Explicit(&rotated),
+                rotated_entry,
+            ),
         ] {
             let mut cfg = cfg.clone();
             let renumbering = cfg.compact(order);
-            assert!(cfg.is_dense());
-            assert_eq!(Some(cfg.entry()), renumbering.node(entry));
-            assert_eq!(cfg.entry().index(), entry_index, "{order:?}");
+            assert!(cfg.is_dense(), "row {id}");
+            assert_eq!(Some(cfg.entry()), renumbering.node(entry), "row {id}");
+            assert_eq!(cfg.entry().index(), entry_index, "row {id}");
             assert!(
                 cfg.block(cfg.entry()).instructions().is_empty(),
                 "the entry is still the one block without a payload"

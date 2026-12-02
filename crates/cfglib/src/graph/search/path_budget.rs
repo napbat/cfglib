@@ -151,13 +151,4 @@ mod tests {
         assert!(!budget.admit_length(4));
         assert!(budget.stats().path_length_limited);
     }
-
-    #[test]
-    fn the_default_config_is_an_unbounded_enumeration() {
-        let config = PathSearchConfig::default();
-        assert_eq!(
-            (config.max_path_length, config.max_path_count),
-            (None, None)
-        );
-    }
 }

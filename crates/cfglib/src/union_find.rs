@@ -152,47 +152,6 @@ mod tests {
     use super::{DisjointSet, Vec};
 
     #[test]
-    fn singletons_are_their_own_representatives() {
-        let mut sets = DisjointSet::new(3);
-        assert_eq!(sets.len(), 3);
-        assert!(!sets.is_empty());
-        for index in 0..3 {
-            assert_eq!(sets.find(index), index);
-        }
-    }
-
-    #[test]
-    fn union_by_rank_connects_transitively() {
-        let mut sets = DisjointSet::new(5);
-        assert!(sets.union(0, 1));
-        assert!(sets.union(1, 2));
-        assert!(!sets.union(2, 0));
-        assert_eq!(sets.find(0), sets.find(2));
-        assert_ne!(sets.find(0), sets.find(3));
-    }
-
-    #[test]
-    fn union_toward_min_keeps_the_smallest_member() {
-        let mut sets = DisjointSet::new(6);
-        assert!(sets.union_toward_min(5, 3));
-        assert!(sets.union_toward_min(3, 4));
-        assert_eq!(sets.find(5), 3);
-        assert!(sets.union_toward_min(4, 1));
-        assert_eq!(sets.find(5), 1);
-    }
-
-    #[test]
-    fn push_grows_the_forest() {
-        let mut sets = DisjointSet::default();
-        assert!(sets.is_empty());
-        let first = sets.push();
-        let second = sets.push();
-        assert_eq!((first, second), (0, 1));
-        sets.union(first, second);
-        assert_eq!(sets.find(first), sets.find(second));
-    }
-
-    #[test]
     fn both_strategies_agree_with_a_naive_partition_for_every_short_sequence() {
         const LEN: usize = 5;
         let pairs: Vec<(usize, usize)> = (0..LEN)

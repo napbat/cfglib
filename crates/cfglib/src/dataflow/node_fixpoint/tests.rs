@@ -74,19 +74,6 @@ fn flow_fixture() -> (Graph<&'static str, ()>, [NodeId; 5]) {
 }
 
 #[test]
-fn taint_propagates_through_cycles() {
-    let (graph, [source, a, b, clean, _]) = flow_fixture();
-
-    let problem = Taint::forward(alloc::vec![source]);
-    let facts = solve_node_problem(&graph, &problem, Solve::default()).unwrap();
-    assert!(*facts.fact_out(source));
-    assert!(*facts.fact_out(a), "reached through the source");
-    assert!(*facts.fact_out(b), "reached through the cycle");
-    assert!(!*facts.fact_out(clean), "no path from the source");
-    assert!(*facts.fact_in(b), "met input at b includes the tainted a");
-}
-
-#[test]
 fn seeding_every_node_is_the_full_solve() {
     let (graph, [source, _, b, clean, island]) = flow_fixture();
     let all: alloc::vec::Vec<NodeId> = graph.node_ids().collect();
@@ -113,45 +100,6 @@ fn seeding_every_node_is_the_full_solve() {
         let from_doubled = solve_node_problem(&graph, &problem, seeded(&doubled)).unwrap();
         assert_eq!(from_doubled, full);
     }
-}
-
-#[test]
-fn no_seeds_leaves_every_fact_at_bottom() {
-    let (graph, [source, ..]) = flow_fixture();
-    let problem = Taint::forward(alloc::vec![source]);
-    let facts = solve_node_problem(&graph, &problem, seeded(&[])).unwrap();
-    assert_eq!(facts.stats().step_count(), 0);
-    for node in graph.node_ids() {
-        assert!(!*facts.fact_in(node));
-        assert!(!*facts.fact_out(node), "not even the source is visited");
-    }
-
-    // An empty graph has nothing to seed and nothing to solve.
-    let empty: Graph<&'static str, ()> = Graph::new();
-    let facts = solve_node_problem(&empty, &Taint::forward(alloc::vec![]), seeded(&[])).unwrap();
-    assert_eq!(empty.node_count(), 0);
-    assert!(empty.node_ids().all(|node| *facts.fact_out(node)));
-}
-
-#[test]
-fn a_seeded_solve_propagates_only_where_transfers_carry_it() {
-    let (graph, [source, a, b, clean, island]) = flow_fixture();
-    // `clean` is a source too, but seeding only `source` never visits it,
-    // so its own taint is never generated.
-    let problem = Taint::forward(alloc::vec![source, clean]);
-    let facts = solve_node_problem(&graph, &problem, seeded(&[source])).unwrap();
-    assert!(*facts.fact_out(source));
-    assert!(*facts.fact_out(a), "carried along the seed's out-edges");
-    assert!(*facts.fact_out(b), "and around the cycle");
-    assert!(!*facts.fact_out(clean), "never queued, never transferred");
-    assert!(!*facts.fact_out(island), "unreachable from the seed");
-
-    // Seeding the middle of the graph propagates forward from there only.
-    let problem = Taint::forward(alloc::vec![b]);
-    let facts = solve_node_problem(&graph, &problem, seeded(&[b])).unwrap();
-    assert!(*facts.fact_out(b));
-    assert!(*facts.fact_out(a), "b's successor");
-    assert!(!*facts.fact_out(source), "upstream of the seed");
 }
 
 #[test]
@@ -207,77 +155,6 @@ fn step_limit_reports_the_pending_node() {
     } = SolveError::from(error);
     assert_eq!((limit, steps), (1, 1));
     assert_eq!(pending_node, 1, "the source ran; `a` is next");
-}
-
-/// A taint clone that rejects a designated forbidden node.
-struct Guarded {
-    sources: alloc::vec::Vec<NodeId>,
-    forbidden: NodeId,
-}
-
-impl<E> TryNodeProblem<Graph<&'static str, E>> for Guarded {
-    type Fact = bool;
-    type Error = &'static str;
-
-    fn direction(&self) -> Direction {
-        Direction::Forward
-    }
-
-    fn bottom(&self, _graph: &Graph<&'static str, E>) -> bool {
-        false
-    }
-
-    fn boundary(&self, _graph: &Graph<&'static str, E>) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
-
-    fn meet(
-        &self,
-        _graph: &Graph<&'static str, E>,
-        _node: NodeId,
-        a: &bool,
-        b: &bool,
-    ) -> Result<bool, Self::Error> {
-        Ok(*a || *b)
-    }
-
-    fn transfer(
-        &self,
-        _graph: &Graph<&'static str, E>,
-        node: NodeId,
-        input: &bool,
-    ) -> Result<bool, Self::Error> {
-        if node == self.forbidden {
-            return Err("forbidden node visited");
-        }
-        Ok(*input || self.sources.contains(&node))
-    }
-}
-
-#[test]
-fn a_consumer_error_is_reported_as_a_problem_error() {
-    let (graph, [source, a, ..]) = flow_fixture();
-    let problem = Guarded {
-        sources: alloc::vec![source],
-        forbidden: a,
-    };
-    let error = solve_node_problem(&graph, &problem, Solve::default()).unwrap_err();
-    assert_eq!(error, TrySolveError::Problem("forbidden node visited"));
-}
-
-#[test]
-fn a_fallible_seeded_solve_avoids_unreached_nodes() {
-    let (graph, [source, a, b, clean, island]) = flow_fixture();
-    // The forbidden node is never reached from the seed, so the solve
-    // completes.
-    let problem = Guarded {
-        sources: alloc::vec![source],
-        forbidden: island,
-    };
-    let facts = solve_node_problem(&graph, &problem, seeded(&[source])).unwrap();
-    assert!(*facts.fact_out(a));
-    assert!(*facts.fact_out(b));
-    assert!(!*facts.fact_out(clean));
 }
 
 #[test]

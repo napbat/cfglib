@@ -51,10 +51,10 @@ fn every_multigraph_of_up_to_three_nodes_matches_the_definitions() {
     }
 }
 
-#[test]
-fn every_digraph_of_five_nodes_without_self_loops_matches_the_definitions() {
-    // The smaller sweeps and the random multigraphs cover self-loops; leaving
-    // them out keeps this sweep to 2^20 graphs.
+/// Check every `stride`-th digraph of five nodes without self-loops, in the
+/// order of its edge mask. The smaller sweeps and the random multigraphs
+/// cover self-loops; leaving them out keeps the full sweep to 2^20 graphs.
+fn check_digraphs_of_five_nodes(stride: usize) {
     let pairs: Vec<(usize, usize)> = (0..5)
         .flat_map(|from| {
             (0..5)
@@ -63,7 +63,7 @@ fn every_digraph_of_five_nodes_without_self_loops_matches_the_definitions() {
         })
         .collect();
     let mut edges = Vec::with_capacity(pairs.len());
-    for mask in 0_u32..1 << pairs.len() {
+    for mask in (0_u32..1 << pairs.len()).step_by(stride) {
         edges.clear();
         edges.extend(
             pairs
@@ -74,6 +74,19 @@ fn every_digraph_of_five_nodes_without_self_loops_matches_the_definitions() {
         );
         assert_matches_reference(&build(5, &edges).0);
     }
+}
+
+#[test]
+fn every_seventh_digraph_of_five_nodes_without_self_loops_matches_the_definitions() {
+    // A deterministic seventh of the full sweep below, which takes about
+    // 25 s; an odd stride samples both values of every edge bit.
+    check_digraphs_of_five_nodes(7);
+}
+
+#[test]
+#[ignore = "slow sweep (about 25 s); the default run checks every seventh graph"]
+fn every_digraph_of_five_nodes_without_self_loops_matches_the_definitions() {
+    check_digraphs_of_five_nodes(1);
 }
 
 /// A random multigraph over `node_count` nodes, self-loops included.

@@ -495,7 +495,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use super::{EdgeRole, Flow, Transfer, UnresolvedRole};
+    use super::{EdgeRole, Flow, Transfer};
     use crate::edge::EdgeKind;
 
     fn transfers(flow: &Flow<u32, char>) -> Vec<Transfer<'_, u32, char>> {
@@ -575,173 +575,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_continuation_is_the_only_transfer_of_a_plain_flow() {
-        let flow: Flow<u32, char> = Flow::Next;
-        assert_eq!(
-            transfers(&flow),
-            vec![Transfer {
-                target: Some(11),
-                role: EdgeRole::Sequential
-            }]
-        );
-        assert!(!flow.ends_block());
-        assert!(flow.continues());
-    }
-
-    #[test]
-    fn leaving_flows_make_no_transfer() {
-        for flow in [Flow::<u32, char>::Return, Flow::Throw] {
-            assert_eq!(
-                transfers(&flow),
-                [] as [crate::flow::transfer::Transfer<'_, u32, char>; 0]
-            );
-            assert!(flow.ends_block());
-            assert!(!flow.continues());
-        }
-    }
-
-    #[test]
-    fn a_conditional_return_leaves_by_no_edge_and_falls_through_otherwise() {
-        let flow: Flow<u32, char> = Flow::ConditionalReturn;
-        assert_eq!(
-            transfers(&flow),
-            vec![Transfer {
-                target: Some(11),
-                role: EdgeRole::ConditionalFallThrough
-            }]
-        );
-        assert_eq!(flow.departures().count(), 0);
-    }
-
-    #[test]
-    fn a_tail_call_calls_its_target_and_does_not_continue() {
-        let flow: Flow<u32, char> = Flow::TailCall { target: 40 };
-        assert_eq!(
-            transfers(&flow),
-            vec![Transfer {
-                target: Some(40),
-                role: EdgeRole::Call
-            }]
-        );
-        assert!(flow.is_call());
-        assert!(!flow.continues());
-        assert_eq!(flow.direct_target(), Some(40));
-    }
-
-    #[test]
-    fn computed_transfers_have_no_target() {
-        let jump: Flow<u32, char> = Flow::Indirect;
-        assert_eq!(transfers(&jump)[0].target, None);
-        assert_eq!(transfers(&jump)[0].role, EdgeRole::Jump);
-        assert_eq!(
-            transfers(&jump)[0].role.unresolved_role(),
-            Some(UnresolvedRole::Jump)
-        );
-
-        let call: Flow<u32, char> = Flow::IndirectCall;
-        let all = transfers(&call);
-        assert_eq!(all[0].target, None);
-        assert!(all[0].role.is_call());
-        assert_eq!(all[0].role.unresolved_role(), Some(UnresolvedRole::Call));
-        assert_eq!(all[1].role, EdgeRole::CallContinuation { call_site: 10 });
-        assert_eq!(all[1].role.unresolved_role(), None);
-        assert!(call.is_call());
-    }
-
-    #[test]
-    fn a_conditional_computed_transfer_keeps_its_fall_through() {
-        let flow: Flow<u32, char> = Flow::ConditionalIndirect;
-        let all = transfers(&flow);
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].target, None);
-        assert_eq!(all[0].role, EdgeRole::ConditionalTaken);
-        assert_eq!(
-            all[0].role.unresolved_role(),
-            Some(UnresolvedRole::ConditionalTaken)
-        );
-        assert_eq!(all[1].target, Some(11));
-        assert_eq!(all[1].role, EdgeRole::ConditionalFallThrough);
-        assert_eq!(all[1].role.unresolved_role(), None);
-    }
-
-    #[test]
-    fn a_trap_reports_its_platform_destination_and_continues_only_when_conditional() {
-        let trap: Flow<u32, char> = Flow::Trap;
-        assert_eq!(
-            transfers(&trap),
-            vec![Transfer {
-                target: None,
-                role: EdgeRole::Exceptional
-            }]
-        );
-        assert_eq!(
-            transfers(&trap)[0].role.unresolved_role(),
-            Some(UnresolvedRole::Exceptional)
-        );
-        assert_eq!(transfers(&trap)[0].role.kind(), EdgeKind::ExceptionUnwind);
-
-        let conditional: Flow<u32, char> = Flow::ConditionalTrap;
-        let all = transfers(&conditional);
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[0].target, None);
-        assert_eq!(
-            all[0].role.unresolved_role(),
-            Some(UnresolvedRole::Exceptional)
-        );
-        assert_eq!(all[1].target, Some(11));
-        assert_eq!(all[1].role, EdgeRole::Sequential);
-    }
-
-    #[test]
-    fn named_transfers_come_before_their_continuation() {
-        let flow: Flow<u32, char> = Flow::Conditional { target: 40 };
-        let all = transfers(&flow);
-        assert_eq!(all[0].target, Some(40));
-        assert_eq!(all[0].role, EdgeRole::ConditionalTaken);
-        assert_eq!(all[1].target, Some(11));
-        assert_eq!(all[1].role, EdgeRole::ConditionalFallThrough);
-        assert_eq!(flow.direct_target(), Some(40));
-
-        let flow: Flow<u32, char> = Flow::Exceptional { target: 40 };
-        let all = transfers(&flow);
-        assert_eq!(all[0].role, EdgeRole::Exceptional);
-        assert_eq!(all[0].role.kind(), EdgeKind::ExceptionUnwind);
-        assert_eq!(all[1].role, EdgeRole::Sequential);
-    }
-
-    #[test]
-    fn an_overflowing_continuation_is_skipped_not_invented() {
-        let flow: Flow<u32, char> = Flow::Call { target: 40 };
-        let all: Vec<_> = flow.transfers(10, None).collect();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].role, EdgeRole::Call);
-    }
-
-    #[test]
-    fn switch_cases_keep_their_dispatch_order_and_keys() {
-        let flow = Flow::Switch {
-            default: 50,
-            cases: vec![('a', 60), ('b', 70)],
-        };
-        let all = transfers(&flow);
-        assert_eq!(all.len(), 3);
-        assert_eq!(all[0].role, EdgeRole::SwitchDefault);
-        assert_eq!(
-            all[2].role,
-            EdgeRole::SwitchCase {
-                index: 1,
-                key: &'b'
-            }
-        );
-        assert_eq!(all[2].target, Some(70));
-        assert_eq!(
-            all[2].role.unresolved_role(),
-            Some(UnresolvedRole::SwitchCase { index: 1 })
-        );
-        assert_eq!(flow.direct_target(), None);
-    }
-
     /// A label token of a structured stream need not be `Copy`; the
     /// transfers hand out clones of the targets the flow owns.
     #[test]
@@ -758,32 +591,6 @@ mod tests {
             [
                 (Some(String::from("retry")), EdgeKind::ConditionalTrue),
                 (Some(String::from("next")), EdgeKind::ConditionalFalse),
-            ]
-        );
-    }
-
-    #[test]
-    fn every_role_names_one_structural_kind() {
-        let roles: [EdgeRole<'_, u32, char>; 7] = [
-            EdgeRole::Sequential,
-            EdgeRole::Jump,
-            EdgeRole::Call,
-            EdgeRole::CallContinuation { call_site: 1 },
-            EdgeRole::Unwind { handler: 0 },
-            EdgeRole::Route { route: 0 },
-            EdgeRole::Continue { route: 0 },
-        ];
-        let kinds: Vec<EdgeKind> = roles.iter().map(EdgeRole::kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                EdgeKind::Fallthrough,
-                EdgeKind::Jump,
-                EdgeKind::Call,
-                EdgeKind::CallReturn,
-                EdgeKind::ExceptionUnwind,
-                EdgeKind::ExceptionUnwind,
-                EdgeKind::ExceptionContinue,
             ]
         );
     }

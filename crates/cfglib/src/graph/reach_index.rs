@@ -282,10 +282,6 @@ impl<N: DenseId> ReachIndex<N> {
     pub fn reaches_in(&self, scratch: &mut ReachScratch, source: N, target: N) -> bool {
         let source = self.components.component_index(source);
         let target = self.components.component_index(target);
-        #[cfg(test)]
-        {
-            scratch.coverage.queries += 1;
-        }
         if source == target {
             return true;
         }
@@ -343,19 +339,6 @@ pub struct ReachScratch {
     forward: Vec<u32>,
     /// The backward search's queue of components, read from a head cursor.
     backward: Vec<u32>,
-    /// How many queries ran and how many of them needed the search.
-    #[cfg(test)]
-    coverage: Coverage,
-}
-
-/// The share of queries an index answered without its fallback search.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, Default)]
-struct Coverage {
-    /// Every query, however it was answered.
-    queries: usize,
-    /// The queries that ran the fallback search.
-    searched: usize,
 }
 
 #[cfg(test)]

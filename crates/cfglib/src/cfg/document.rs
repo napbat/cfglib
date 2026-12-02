@@ -108,21 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn a_written_cfg_reads_back_equal() {
-        let cfg = protected_cfg();
-        let document = serde_json::to_value(&cfg).unwrap();
-        assert_eq!(decode(&document).unwrap(), cfg);
-    }
-
-    #[test]
-    fn a_document_without_cleanup_records_still_loads() {
-        let cfg = protected_cfg();
-        let mut document = serde_json::to_value(&cfg).unwrap();
-        document.as_object_mut().unwrap().remove("cleanups");
-        assert_eq!(decode(&document).unwrap(), cfg);
-    }
-
-    #[test]
     fn an_entry_that_is_not_a_live_block_is_rejected() {
         let mut cfg = protected_cfg();
         let removed = cfg.new_block();

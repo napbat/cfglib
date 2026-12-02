@@ -63,7 +63,7 @@ mod tests {
     use super::Rng;
 
     #[test]
-    fn a_seed_fixes_the_whole_sequence() {
+    fn a_seed_fixes_the_whole_sequence_and_seed_zero_still_varies() {
         let mut first = Rng::new(7);
         let mut second = Rng::new(7);
         let mut other = Rng::new(8);
@@ -76,12 +76,9 @@ mod tests {
             draws,
             (0..32).map(|_| other.below(1_000)).collect::<Vec<_>>()
         );
-    }
 
-    #[test]
-    fn seed_zero_still_varies() {
-        let mut rng = Rng::new(0);
-        let draws: Vec<usize> = (0..32).map(|_| rng.below(1_000)).collect();
+        let mut zero = Rng::new(0);
+        let draws: Vec<usize> = (0..32).map(|_| zero.below(1_000)).collect();
         assert!(draws.windows(2).any(|pair| pair[0] != pair[1]));
     }
 

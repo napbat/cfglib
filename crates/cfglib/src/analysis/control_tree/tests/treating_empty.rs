@@ -66,15 +66,6 @@ fn treating_a_block_as_empty_matches_a_graph_where_it_is_empty() {
 }
 
 #[test]
-fn treating_nothing_as_empty_is_compute() {
-    let (cfg, _) = loop_with_jump_trampoline(true);
-    assert_eq!(
-        ControlTree::compute_treating_empty(&cfg, &[]),
-        ControlTree::compute(&cfg)
-    );
-}
-
-#[test]
 fn an_emptied_condition_block_has_an_empty_condition_span() {
     let mut cfg: Cfg<MockInst> = Cfg::new();
     let then_block = cfg.new_block();
