@@ -2,6 +2,8 @@
 rust = { version = "stable", targets = "x86_64-unknown-none" }
 prek = "latest"
 "cargo:cargo-nextest" = "latest"
+# The lint task and the pre-push hooks run cargo through `scripts/lint_cargo.py`.
+python = "latest"
 
 # The pre-push hooks in prek.toml run these commands.
 [tasks.lint]
@@ -9,8 +11,8 @@ description = "Formatting and Clippy with default and with all features"
 shell = "sh -c"
 run = [
   'cargo fmt --all -- --check',
-  'cargo clippy --workspace --all-targets -- -D warnings',
-  'cargo clippy --workspace --all-targets --all-features -- -D warnings',
+  'python scripts/lint_cargo.py clippy --workspace --lib -- -D warnings',
+  'python scripts/lint_cargo.py clippy --workspace --all-targets --all-features -- -D warnings',
 ]
 
 # The check list of AGENTS.md, the rest of .github/workflows/lint.yml, then the two repository
