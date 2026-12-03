@@ -35,3 +35,22 @@ run = [
   '''git ls-files '*/Cargo.toml' | xargs grep -L '^\[lints\]' | awk '{ print } END { exit NR > 0 }' ''',
   '''git ls-files '*.rs' | xargs wc -l | awk '$2 != "total" && $1 > 1000 { print; bad = 1 } END { exit bad }' ''',
 ]
+
+# The measurements of the method in reify's `docs/profiling.md`
+# (`scripts/perf.py`, a copy of the tool of reify). The arguments after `--`
+# go to the tool, for example `mise run perf-tests -- -p <package>`.
+[tasks.perf-tests]
+description = "Measure the time of each test"
+run = 'python scripts/perf.py tests'
+
+[tasks.perf-build]
+description = "Measure the time of a build"
+run = 'python scripts/perf.py build'
+
+[tasks.perf-run]
+description = "Measure or sample one command"
+run = 'python scripts/perf.py run'
+
+[tasks.perf-alloc]
+description = "Count the allocations of one command"
+run = 'python scripts/perf.py alloc'

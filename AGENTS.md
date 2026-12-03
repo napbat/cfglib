@@ -206,3 +206,17 @@ cargo run -p cfglib --example control-tree
 than 1000 lines. If you change a dependency or a `cfg` gate, also run the two
 `x86_64-unknown-none` checks before you report the change: they prove that the crate stays
 `no_std`. `.github/workflows/lint.yml` runs the same checks.
+
+## Performance
+
+[docs/profiling.md of reify](https://github.com/napbat/reify/blob/main/docs/profiling.md) gives
+the method. `scripts/perf.py` (a copy of the tool of reify; keep the copies identical) measures
+the tests, a build, one workload and its allocations.
+
+- Measure with `scripts/perf.py` before and after a change that you make for speed, with the same
+  settings, and put the `--compare` output in the description of the change.
+- Count the allocations of the changed workload with `perf.py alloc`, before and after. Cut
+  allocations in the code. Do not change the allocator of a test binary to make it faster: that
+  hides the allocations.
+- Fix the cause of a cost. Do not hide repeated work behind a process-wide cache, a special case
+  for tests, or a smaller input. If the proper fix is large, state it instead of a workaround.
