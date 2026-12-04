@@ -32,6 +32,17 @@ pub struct Effect<S, L, O> {
     /// The outcomes that the code can raise, with their guards, in the order
     /// of the code.
     pub raises: Vec<Raised<O>>,
+    /// The places whose values from before the code only the check traffic
+    /// uses: a value that the code reads from them reaches a write of a check
+    /// root or a check raise, and no other write, effect, raise or exit. A
+    /// detailed view shows them.
+    ///
+    /// [`Effect::compute`] lists them as it lists [`reads`](Self::reads).
+    pub check_reads: Vec<Place<S>>,
+    /// The outcomes that the check traffic raises, such as a trap after the
+    /// code that a check root asks for, with their guards, in the order of
+    /// the code. They are not in [`raises`](Self::raises).
+    pub check_raises: Vec<Raised<O>>,
     /// How control leaves the code: the kind of its control boundary,
     /// without the values.
     pub exit: Control<()>,
