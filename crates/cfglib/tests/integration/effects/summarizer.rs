@@ -570,6 +570,48 @@ fn a_reader_finds_the_raises_of_one_effect_by_its_position() {
     );
 }
 
+/// The reads that feed only writes of check roots, and the raises whose
+/// guards read only check roots, are check traffic, in lists of their own. A
+/// read that reaches nothing is not check traffic, and a choice that only the
+/// check traffic uses makes no nondeterministic effect.
+#[test]
+fn check_traffic_is_listed_apart() {
+    let effect = effect_of(|b| {
+        let pending = b.read(Selection::Direct(whole(Reg::Check)));
+        let zero = constant(b, 0, 1);
+        let fired = b.apply(&Op::Eq, &[pending, zero], &[Bits::BOOL]).first;
+        let fire = b.apply(&Op::Not, &[fired], &[Bits::BOOL]).first;
+        let chosen = b.nondet(Bits::BOOL, Undef::Flags);
+        let taken = b.apply(&Op::And, &[fire, chosen], &[Bits::BOOL]).first;
+        b.raise(Raise {
+            outcome: Fault::Check,
+            guard: Some(taken),
+            payload: &[],
+            binds: &[],
+        });
+        let request = b.read(Selection::Direct(whole(Reg::Z)));
+        write_whole(b, Reg::Check, request);
+        b.read(Selection::Direct(whole(Reg::C)));
+        let value = b.read(Selection::Direct(whole(Reg::B)));
+        write_whole(b, Reg::A, value);
+        Control::Advance
+    });
+    assert_eq!(effect.reads, [whole(Reg::B), whole(Reg::C)]);
+    assert_eq!(effect.check_reads, [whole(Reg::Z), whole(Reg::Check)]);
+    assert_eq!(effect.raises, []);
+    assert!(!effect.nondeterministic);
+    let [
+        Raised {
+            outcome: Fault::Check,
+            guard: Some(_),
+            origin: RaiseOrigin::Raise,
+        },
+    ] = effect.check_raises[..]
+    else {
+        panic!("one check raise: {:?}", effect.check_raises);
+    };
+}
+
 #[test]
 fn a_value_that_two_rules_need_has_one_expression() {
     let effect = effect_of(|b| {

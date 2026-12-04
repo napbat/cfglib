@@ -179,6 +179,10 @@ impl DialectEffects<Wren> for WrenEffects {
         }
     }
 
+    fn is_check_root(&self, root: Reg) -> bool {
+        root == Reg::Check
+    }
+
     fn operator_name(&self, operator: &Op) -> &'static str {
         match operator {
             Op::Add => "add",

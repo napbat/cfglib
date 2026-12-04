@@ -56,6 +56,22 @@ impl<S, P, O> Effect<S, MemoryAddress<P>, O> {
     ///   [`RaiseOrigin::Environment`] that names the effect, with the guard
     ///   of a conditional access.
     /// - **Exit.** The control boundary of the record without its values.
+    /// - **Check traffic.** The sinks of a record are the inputs of a write
+    ///   to a root that is not a check root (see
+    ///   [`DialectEffects::is_check_root`]), the guard, the payload and the
+    ///   bindings of a raise that is not check traffic, the operands of an
+    ///   effect, the selectors of an indexed write, and the operands of the
+    ///   control. A raise whose guard depends on a read of a check root, and
+    ///   on no other read or effect result, is check traffic:
+    ///   [`Effect::check_raises`] lists it in place of [`Effect::raises`]. A read statement whose value reaches no sink,
+    ///   through the operands of operators and the selectors of indexed
+    ///   reads, and that reaches the value of a write to a check root or the
+    ///   guard, the payload or the bindings of a check raise, is check traffic
+    ///   too: [`Effect::check_reads`] lists its places in place of
+    ///   [`Effect::reads`]. A read that reaches nothing stays in
+    ///   [`Effect::reads`]. A root that a read of each kind reads is in both
+    ///   lists. A `nondet` statement whose value only the check traffic uses
+    ///   does not make the effect [`nondeterministic`](Effect::nondeterministic).
     ///
     /// The expressions of the guards and the addresses are added to
     /// [`Effect::exprs`] in the order that the rules need them, and a value
@@ -83,6 +99,8 @@ impl<S, P, O> Effect<S, MemoryAddress<P>, O> {
                 writes: Vec::new(),
                 memory: Vec::new(),
                 raises: Vec::new(),
+                check_reads: Vec::new(),
+                check_raises: Vec::new(),
                 exit: record.control().map(|_| ()),
                 nondeterministic: false,
                 intrinsic_state: StateTouch::Preserved,
@@ -91,20 +109,48 @@ impl<S, P, O> Effect<S, MemoryAddress<P>, O> {
             widths: Vec::new(),
             stack: Vec::new(),
             operands: Vec::new(),
+            pending: Vec::new(),
+            sinks: Vec::new(),
+            check_sinks: Vec::new(),
+            choices: Vec::new(),
         };
         let width = |value| record.width(value);
         for statement in record.statements() {
             run.statement(&statement, &width);
         }
+        run.sinks.extend(record.control().operands());
         run.finish()
     }
 }
 
-/// The state of one summary. The data of a value is its memoized
-/// expression.
+/// What a value depends on, for the rule of the check traffic.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    /// Constants and nondeterministic choices only.
+    Constant,
+    /// Reads of check roots, and constants and choices.
+    Check,
+    /// Some other read, or an effect result.
+    Other,
+}
+
+/// The data of one value during a summary.
+#[derive(Clone, Copy)]
+struct Extra {
+    /// The memoized expression.
+    expr: Option<ExprId>,
+    /// What the value depends on.
+    origin: Origin,
+    /// Whether the value reaches a sink.
+    live: bool,
+    /// Whether the value reaches the check traffic.
+    checked: bool,
+}
+
+/// The state of one summary.
 struct Run<'a, 'c, D: Dialect, C: DialectEffects<D>, V> {
     dialect: &'c C,
-    defs: Defs<'a, D, V, Option<ExprId>>,
+    defs: Defs<'a, D, V, Extra>,
     effect: RtlEffect<D, C>,
     /// Scratch for the operand and result widths of one effect.
     widths: Vec<Bits>,
@@ -112,20 +158,54 @@ struct Run<'a, 'c, D: Dialect, C: DialectEffects<D>, V> {
     stack: Vec<(V, bool)>,
     /// Scratch for the operands of one operator expression.
     operands: Vec<ExprId>,
+    /// The places of each read statement, with the value that it defines.
+    pending: Vec<(V, Place<D::Root>)>,
+    /// The values that reach a sink directly.
+    sinks: Vec<V>,
+    /// The values that the check traffic uses directly.
+    check_sinks: Vec<V>,
+    /// The values of the `nondet` statements.
+    choices: Vec<V>,
 }
 
 impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
     fn statement(&mut self, statement: &Statement<'a, D, V>, width: &impl Fn(V) -> Bits) {
-        self.defs.define(statement, width, None);
+        self.defs.define(
+            statement,
+            width,
+            Extra {
+                expr: None,
+                origin: Origin::Other,
+                live: false,
+                checked: false,
+            },
+        );
         match *statement {
-            Statement::Read { source, .. } => self.read(source),
-            Statement::Nondet { .. } => self.effect.nondeterministic = true,
+            Statement::Read { result, source } => self.read(result, source),
+            Statement::Constant { result, .. } => {
+                self.defs.slot_mut(result).extra.origin = Origin::Constant;
+            }
+            Statement::Apply { results, args, .. } => {
+                let origin = args
+                    .iter()
+                    .map(|&arg| self.defs.slot(arg).extra.origin)
+                    .max()
+                    .unwrap_or(Origin::Constant);
+                for value in results.iter() {
+                    self.defs.slot_mut(value).extra.origin = origin;
+                }
+            }
+            Statement::Nondet { result, .. } => {
+                self.defs.slot_mut(result).extra.origin = Origin::Constant;
+                self.choices.push(result);
+            }
             Statement::Effect {
                 results,
                 operation,
                 args,
                 outcomes,
             } => {
+                self.sinks.extend_from_slice(args);
                 self.widths.clear();
                 self.widths
                     .extend(args.iter().map(|&arg| self.defs.slot(arg).width));
@@ -160,26 +240,42 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                 }
             }
             Statement::Raise(raise) => {
-                let guard = raise.guard.map(|guard| self.expr(guard));
-                self.effect.raises.push(Raised {
+                let check = raise
+                    .guard
+                    .is_some_and(|guard| self.defs.slot(guard).extra.origin == Origin::Check);
+                let raised = Raised {
                     outcome: raise.outcome,
-                    guard,
+                    guard: raise.guard.map(|guard| self.expr(guard)),
                     origin: RaiseOrigin::Raise,
-                });
+                };
+                let (sinks, list) = if check {
+                    (&mut self.check_sinks, &mut self.effect.check_raises)
+                } else {
+                    (&mut self.sinks, &mut self.effect.raises)
+                };
+                sinks.extend(raise.guard);
+                sinks.extend_from_slice(raise.payload);
+                sinks.extend(raise.binds.iter().map(|&(_, value)| value));
+                list.push(raised);
             }
             Statement::Write { target, .. } => self.write(target),
-            Statement::Constant { .. } | Statement::Apply { .. } => {}
         }
     }
 
-    fn read(&mut self, source: Selection<'a, D, V>) {
+    fn read(&mut self, result: V, source: Selection<'a, D, V>) {
         match source {
-            Selection::Direct(place) => self.effect.reads.push(place),
+            Selection::Direct(place) => {
+                if self.dialect.is_check_root(place.root) {
+                    self.defs.slot_mut(result).extra.origin = Origin::Check;
+                }
+                self.pending.push((result, place));
+            }
             Selection::FiniteIndexed { candidates, .. } => {
-                self.effect.reads.extend_from_slice(candidates);
+                self.pending
+                    .extend(candidates.iter().map(|&place| (result, place)));
             }
             Selection::SparseIndexed { bank, slice, .. } => {
-                self.effect.reads.push(Place { root: bank, slice });
+                self.pending.push((result, Place { root: bank, slice }));
             }
         }
     }
@@ -187,6 +283,15 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
     fn write(&mut self, target: WriteTarget<'a, D, V>) {
         match target {
             WriteTarget::Root { root, plan } => {
+                let sinks = if self.dialect.is_check_root(root) {
+                    &mut self.check_sinks
+                } else {
+                    &mut self.sinks
+                };
+                sinks.extend(plan.iter().filter_map(|span| match span.action {
+                    Action::TakeInput { value, .. } => Some(value),
+                    Action::PreservePreState | Action::Nondeterministic(_) => None,
+                }));
                 let first = self.effect.writes.len();
                 for span in plan {
                     let kind = match span.action {
@@ -202,7 +307,12 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                     self.push_write(first, root, span.span, kind);
                 }
             }
-            WriteTarget::FiniteIndexed { candidates, .. } => {
+            WriteTarget::FiniteIndexed {
+                candidates,
+                index,
+                value,
+            } => {
+                self.sinks.extend([index, value]);
                 self.effect
                     .writes
                     .extend(candidates.iter().map(|&place| Write {
@@ -210,10 +320,18 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                         kind: WriteKind::Indexed,
                     }));
             }
-            WriteTarget::SparseIndexed { bank, slice, .. } => self.effect.writes.push(Write {
-                place: Place { root: bank, slice },
-                kind: WriteKind::Indexed,
-            }),
+            WriteTarget::SparseIndexed {
+                bank,
+                slice,
+                key,
+                value,
+            } => {
+                self.sinks.extend([key, value]);
+                self.effect.writes.push(Write {
+                    place: Place { root: bank, slice },
+                    kind: WriteKind::Indexed,
+                });
+            }
         }
     }
 
@@ -250,14 +368,14 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
     /// Returns the expression of `value`, and adds it and the expressions of
     /// its operands to the arena when they are not there yet.
     fn expr(&mut self, value: V) -> ExprId {
-        if let Some(expr) = self.defs.slot(value).extra {
+        if let Some(expr) = self.defs.slot(value).extra.expr {
             return expr;
         }
         let mut stack = core::mem::take(&mut self.stack);
         stack.push((value, false));
         while let Some((value, expanded)) = stack.pop() {
             let slot = *self.defs.slot(value);
-            if slot.extra.is_some() {
+            if slot.extra.expr.is_some() {
                 continue;
             }
             let expr = match slot.def {
@@ -266,7 +384,7 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                     stack.extend(
                         args.iter()
                             .rev()
-                            .filter(|&&arg| self.defs.slot(arg).extra.is_none())
+                            .filter(|&&arg| self.defs.slot(arg).extra.expr.is_none())
                             .map(|&arg| (arg, false)),
                     );
                     continue;
@@ -282,6 +400,7 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                         self.defs
                             .slot(arg)
                             .extra
+                            .expr
                             .expect("the walk adds every operand before its user")
                     }));
                     self.effect
@@ -297,18 +416,64 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                     .exprs
                     .opaque(Opaque::Effect { ordinal, result }, slot.width),
             };
-            self.defs.slot_mut(value).extra = Some(expr);
+            self.defs.slot_mut(value).extra.expr = Some(expr);
         }
         self.stack = stack;
         self.defs
             .slot(value)
             .extra
+            .expr
             .expect("the walk adds the requested value")
     }
 
+    /// Marks the values that reach a sink and the values that reach the
+    /// check traffic, and splits the reads into the reads of the effect and
+    /// the check reads.
     fn finish(mut self) -> RtlEffect<D, C> {
-        self.effect.reads = coalesce(self.effect.reads);
+        let sinks = core::mem::take(&mut self.sinks);
+        self.mark(sinks, |extra| &mut extra.live);
+        if !self.check_sinks.is_empty() {
+            let sinks = core::mem::take(&mut self.check_sinks);
+            self.mark(sinks, |extra| &mut extra.checked);
+        }
+        let check_only = |extra: Extra| extra.checked && !extra.live;
+        self.effect.nondeterministic |= self
+            .choices
+            .iter()
+            .any(|&value| !check_only(self.defs.slot(value).extra));
+        let (mut reads, mut check_reads) = (Vec::new(), Vec::new());
+        for &(value, place) in &self.pending {
+            if check_only(self.defs.slot(value).extra) {
+                check_reads.push(place);
+            } else {
+                reads.push(place);
+            }
+        }
+        self.effect.reads = coalesce(reads);
+        self.effect.check_reads = coalesce(check_reads);
         self.effect
+    }
+
+    /// Sets the flag that `flag` selects on each value of `work` and on each
+    /// value that they depend on.
+    fn mark(&mut self, mut work: Vec<V>, flag: impl Fn(&mut Extra) -> &mut bool) {
+        while let Some(value) = work.pop() {
+            let slot = self.defs.slot_mut(value);
+            let marked = flag(&mut slot.extra);
+            if *marked {
+                continue;
+            }
+            *marked = true;
+            match slot.def {
+                Def::Apply { args, .. } => work.extend_from_slice(args),
+                Def::Read(Selection::FiniteIndexed { index, .. }) => work.push(index),
+                Def::Read(Selection::SparseIndexed { key, .. }) => work.push(key),
+                Def::Read(Selection::Direct(_))
+                | Def::Const { .. }
+                | Def::Nondet
+                | Def::Effect { .. } => {}
+            }
+        }
     }
 }
 

@@ -88,6 +88,17 @@ pub trait DialectEffects<D: Dialect> {
         None
     }
 
+    /// Returns whether `root` is a check root: state that only the checks
+    /// around each instruction read, such as a request for a trap after the
+    /// instruction. The writes of a check root and the reads that only feed
+    /// them are check traffic (see [`Effect::compute`](super::Effect::compute)).
+    ///
+    /// The default is `false`: no root is a check root.
+    fn is_check_root(&self, root: D::Root) -> bool {
+        let _ = root;
+        false
+    }
+
     /// Returns the name of `operator`, for expressions.
     fn operator_name(&self, operator: &D::Operator) -> &'static str;
 }
