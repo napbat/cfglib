@@ -220,3 +220,30 @@ the tests, a build, one workload and its allocations.
   hides the allocations.
 - Fix the cause of a cost. Do not hide repeated work behind a process-wide cache, a special case
   for tests, or a smaller input. If the proper fix is large, state it instead of a workaround.
+
+## Allocation gates
+
+`mise run ci` runs `mise run heapguard`, which needs `cargo-heapguard`
+([napbat/heapguard](https://github.com/napbat/heapguard)). It is a required tool, and mise does
+not install it:
+
+1. Clone napbat/heapguard beside this checkout, run `cargo install dylint-link --version 6.4.0
+   --locked`, and install its nightly with `rustc-dev` and `llvm-tools-preview`.
+2. Run `install.ps1`. It installs `cargo-heapguard` and the lint library to `~/.cargo/bin`.
+3. Install the Dylint driver of the same nightly in `~/.dylint_drivers/<toolchain>/dylint-driver`
+   (napbat/heapguard#1 states the steps while the install script does not build it).
+4. Use napbat/heapguard 7e2f428 or later. An earlier build stops in the mise environment
+   (napbat/heapguard#2) and takes a call through a type parameter as allocation-free (#3).
+
+The task gates the worklists, bit sets, epoch marks, edge chains, flow augmentation and
+fingerprint mixing of the solvers and the graph store.
+`cargo-heapguard check --assert-alloc-free <function>` fails with the allocation
+witness of each listed function that can allocate. The gates run in the `deep` mode, which reads
+the MIR of the dependencies, in `target/heapguard`.
+
+- When a change makes a gated function allocate, remove the allocation. Do not remove the gate.
+- Gate a function only after heapguard proves it allocation-free (`cargo-heapguard inspect
+  <function> --mode deep`). An assertion fails on an unknown effect: a call that heapguard cannot
+  resolve, such as a call through `dyn` or a function pointer.
+- `--assert-alloc-free` names one function by its whole path as the report shows it, optionally
+  after its crate name. `--assert-alloc-free-prefix` names every function of a module or a type.
