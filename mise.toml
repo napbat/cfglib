@@ -34,6 +34,31 @@ run = [
   'cargo run -p cfglib --example control-tree',
   '''git ls-files '*/Cargo.toml' | xargs grep -L '^\[lints\]' | awk '{ print } END { exit NR > 0 }' ''',
   '''git ls-files '*.rs' | xargs wc -l | awk '$2 != "total" && $1 > 1000 { print; bad = 1 } END { exit bad }' ''',
+  'mise run heapguard',
+]
+
+# The allocation-free gates of AGENTS.md ("Allocation gates"): cargo-heapguard proves that the
+# worklists, bit sets, marks and edge chains of the solvers and the graph store allocate
+# nothing.
+[tasks.heapguard]
+description = "Allocation-free gates of the solver and graph helpers (cargo-heapguard)"
+shell = "sh -c"
+run = [
+  '''cargo-heapguard check --mode deep --format json -o target/heapguard/helpers.json -p cfglib \
+    --assert-alloc-free 'dataflow::worklist::Worklist::insert' \
+    --assert-alloc-free 'dataflow::worklist::Worklist::pop_first' \
+    --assert-alloc-free '<dataflow::worklist::Worklist as dataflow::worklist::Queue>::push' \
+    --assert-alloc-free '<dataflow::worklist::Worklist as dataflow::worklist::Queue>::pop' \
+    --assert-alloc-free '<dataflow::worklist::Ranked as dataflow::worklist::Queue>::push' \
+    --assert-alloc-free 'dataflow::bits::DenseBits::insert' \
+    --assert-alloc-free 'dataflow::bits::DenseBits::union_with' \
+    --assert-alloc-free 'dataflow::bits::DenseBits::intersection' \
+    --assert-alloc-free 'graph::epoch::EpochMarks::mark' \
+    --assert-alloc-free 'graph::epoch::EpochMarks::reset' \
+    --assert-alloc-free 'graph::store::adjacency::DeltaChains::thread' \
+    --assert-alloc-free 'graph::store::adjacency::DeltaChains::detach_node' \
+    --assert-alloc-free 'graph::network_flow::FlowNetwork::augment' \
+    --assert-alloc-free 'graph::fingerprint::Mixer::mix' ''',
 ]
 
 # The measurements of the method in reify's `docs/profiling.md`
