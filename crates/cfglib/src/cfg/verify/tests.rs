@@ -10,27 +10,19 @@ fn well_formed_shapes_pass() {
     let empty = Cfg::new();
 
     let mut single = Cfg::new();
-    single
-        .block_mut(single.entry())
-        .instructions_mut()
-        .push(ff("a"));
+    single.block_mut(single.entry()).push(ff("a"));
 
     let mut line = Cfg::new();
     let b = line.new_block();
-    line.block_mut(line.entry())
-        .instructions_mut()
-        .push(ff("a"));
-    line.block_mut(b).instructions_mut().push(ff("b"));
+    line.block_mut(line.entry()).push(ff("a"));
+    line.block_mut(b).push(ff("b"));
     line.add_edge(line.entry(), b, EdgeKind::Fallthrough);
 
     let mut diamond = Cfg::new();
     let a = diamond.new_block();
     let b = diamond.new_block();
     let merge = diamond.new_block();
-    diamond
-        .block_mut(diamond.entry())
-        .instructions_mut()
-        .push(ff("e"));
+    diamond.block_mut(diamond.entry()).push(ff("e"));
     diamond.add_edge(diamond.entry(), a, EdgeKind::ConditionalTrue);
     diamond.add_edge(diamond.entry(), b, EdgeKind::ConditionalFalse);
     diamond.add_edge(a, merge, EdgeKind::Fallthrough);
@@ -52,10 +44,10 @@ fn well_formed_shapes_pass() {
 fn merging_a_linear_chain_leaves_one_verifiable_block() {
     let mut cfg = Cfg::new();
     let mut previous = cfg.entry();
-    cfg.block_mut(previous).instructions_mut().push(ff("b0"));
+    cfg.block_mut(previous).push(ff("b0"));
     for _ in 1..8 {
         let next = cfg.new_block();
-        cfg.block_mut(next).instructions_mut().push(ff("b"));
+        cfg.block_mut(next).push(ff("b"));
         cfg.add_edge(previous, next, EdgeKind::Fallthrough);
         previous = next;
     }

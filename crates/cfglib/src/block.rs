@@ -3,7 +3,6 @@
 
 extern crate alloc;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use crate::graph::store::{Id, IdTag};
 
@@ -23,77 +22,113 @@ impl IdTag for BlockTag {
 /// [`Renumbering`](crate::Renumbering).
 pub type BlockId = Id<BlockTag>;
 
-/// A basic block containing a linear sequence of instructions.
+/// A borrowed basic block: its linear sequence of instructions and its
+/// label.
 ///
-/// The block does not carry its own identity: that is the slot the CFG minted
-/// it in, which [`Cfg::block_ids`](crate::Cfg::block_ids) yields and
-/// [`Cfg::block`](crate::Cfg::block) resolves.
+/// A [`Cfg`](crate::Cfg) keeps the instructions of all its blocks in one
+/// list, and a block is a range of that list, so
+/// [`Cfg::block`](crate::Cfg::block) returns this view by value rather than a
+/// reference to a stored block. The block does not carry its own identity:
+/// that is the slot the CFG minted it in, which
+/// [`Cfg::block_ids`](crate::Cfg::block_ids) yields. Edit a block through
+/// [`Cfg::block_mut`](crate::Cfg::block_mut).
 ///
 /// Predication (ARM IT blocks, GPU wave predication, CMOV sequences) is not
 /// block state: a guard belongs to the instruction payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct BasicBlock<I> {
+#[derive(Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct BasicBlock<'a, I> {
     /// Instructions in program order.
-    pub(crate) instructions: Vec<I>,
+    instructions: &'a [I],
     /// Optional human-readable label (e.g. from a `label` instruction).
-    pub(crate) label: Option<String>,
+    label: Option<&'a str>,
 }
 
-impl<I> BasicBlock<I> {
-    /// Create an empty block.
-    pub(crate) const fn new() -> Self {
+impl<I> Clone for BasicBlock<'_, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<I> Copy for BasicBlock<'_, I> {}
+
+impl<'a, I> BasicBlock<'a, I> {
+    /// The block of `instructions` with `label`.
+    pub(crate) const fn new(instructions: &'a [I], label: Option<&'a str>) -> Self {
         Self {
-            instructions: Vec::new(),
-            label: None,
+            instructions,
+            label,
         }
     }
 
     /// The instructions inside this block.
     #[inline]
     #[must_use]
-    pub fn instructions(&self) -> &[I] {
-        &self.instructions
-    }
-
-    /// Mutable access to the instruction vector.
-    ///
-    /// Blocks impose no invariants on their instruction list, so full `Vec`
-    /// control (insert, remove, drain) is available directly.
-    #[inline]
-    pub fn instructions_mut(&mut self) -> &mut Vec<I> {
-        &mut self.instructions
+    pub const fn instructions(self) -> &'a [I] {
+        self.instructions
     }
 
     /// Optional label for this block.
     #[inline]
     #[must_use]
-    pub fn label(&self) -> Option<&str> {
-        self.label.as_deref()
+    pub const fn label(self) -> Option<&'a str> {
+        self.label
+    }
+
+    /// The number of instructions in the block.
+    #[inline]
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.instructions.len()
     }
 
     /// Returns `true` if the block contains no instructions.
     #[inline]
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(self) -> bool {
         self.instructions.is_empty()
-    }
-
-    /// Append an instruction to the end of the block.
-    #[inline]
-    pub fn push(&mut self, inst: I) {
-        self.instructions.push(inst);
-    }
-
-    /// Set or replace the block's human-readable label.
-    #[inline]
-    pub fn set_label(&mut self, label: impl Into<String>) {
-        self.label = Some(label.into());
     }
 }
 
-impl<I> Default for BasicBlock<I> {
-    fn default() -> Self {
-        Self::new()
+/// The node payload of a block in the store of a [`Cfg`](crate::Cfg): the
+/// range of the CFG's instruction list that the block holds, and its label.
+///
+/// The ranges of two blocks never overlap, a removed block's range included
+/// until compaction reclaims it. The start of an empty block means nothing:
+/// the instruction list is never indexed through it, and edits do not keep
+/// it current.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct BlockSlot {
+    /// Index of the first instruction in the CFG's instruction list.
+    pub(crate) start: usize,
+    /// Number of instructions.
+    pub(crate) len: usize,
+    /// Optional human-readable label.
+    pub(crate) label: Option<String>,
+}
+
+impl BlockSlot {
+    /// An empty block without a label.
+    pub(crate) const fn new() -> Self {
+        Self {
+            start: 0,
+            len: 0,
+            label: None,
+        }
+    }
+
+    /// The block's range of the instruction list; empty for an empty block,
+    /// whatever its start.
+    pub(crate) const fn range(&self) -> core::ops::Range<usize> {
+        if self.len == 0 {
+            0..0
+        } else {
+            self.start..self.start + self.len
+        }
+    }
+
+    /// One past the last instruction of a non-empty block.
+    pub(crate) const fn end(&self) -> usize {
+        self.start + self.len
     }
 }

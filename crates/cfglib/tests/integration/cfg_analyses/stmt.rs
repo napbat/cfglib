@@ -88,10 +88,10 @@ pub struct Route(pub u32);
 
 pub fn block<E>(cfg: &mut Cfg<Stmt, E>, statements: impl IntoIterator<Item = Stmt>) -> BlockId {
     let block = cfg.new_block();
-    cfg.block_mut(block).instructions_mut().extend(statements);
+    cfg.block_mut(block).extend(statements);
     block
 }
 
 pub fn fill<E>(cfg: &mut Cfg<Stmt, E>, at: BlockId, statements: impl IntoIterator<Item = Stmt>) {
-    cfg.block_mut(at).instructions_mut().extend(statements);
+    cfg.block_mut(at).extend(statements);
 }

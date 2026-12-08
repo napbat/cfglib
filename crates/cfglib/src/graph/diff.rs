@@ -477,18 +477,18 @@ mod tests {
     #[test]
     fn match_ratio_is_correct() {
         let mut a = Cfg::new();
-        a.block_mut(a.entry()).instructions_mut().push(ff("e"));
+        a.block_mut(a.entry()).push(ff("e"));
         let b1 = a.new_block();
-        a.block_mut(b1).instructions_mut().push(ff("b"));
+        a.block_mut(b1).push(ff("b"));
         a.add_edge(a.entry(), b1, EdgeKind::Fallthrough);
 
         // b has entry + 2 extra blocks (different topology)
         let mut b = Cfg::new();
-        b.block_mut(b.entry()).instructions_mut().push(ff("e"));
+        b.block_mut(b.entry()).push(ff("e"));
         let c1 = b.new_block();
         let c2 = b.new_block();
-        b.block_mut(c1).instructions_mut().push(ff("c1"));
-        b.block_mut(c2).instructions_mut().push(ff("c2"));
+        b.block_mut(c1).push(ff("c1"));
+        b.block_mut(c2).push(ff("c2"));
         b.add_edge(b.entry(), c1, EdgeKind::ConditionalTrue);
         b.add_edge(b.entry(), c2, EdgeKind::ConditionalFalse);
 
@@ -523,7 +523,7 @@ mod tests {
                 .map(|&length| {
                     let block = cfg.new_block();
                     for _ in 0..length {
-                        cfg.block_mut(block).instructions_mut().push(ff("op"));
+                        cfg.block_mut(block).push(ff("op"));
                     }
                     block
                 })

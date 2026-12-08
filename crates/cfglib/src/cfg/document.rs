@@ -6,25 +6,77 @@
 //! invariants [`Cfg::check_regions`] states ([`Cfg::set_entry`] asserts the
 //! first, [`Cfg::compact`] requires the second), so a document that breaks
 //! either is an error at decode rather than a panic at first use.
+//!
+//! A document writes each block with its own instructions, as
+//! [`BasicBlock`] serializes, not the one instruction list the CFG keeps
+//! them in: the form does not depend on the order in which the blocks were
+//! filled, and decoding builds the list again.
 
 extern crate alloc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::block::BlockId;
+use serde::{Serialize, Serializer};
+
+use crate::block::{BasicBlock, BlockId, BlockSlot, BlockTag};
+use crate::edge::{Edge, EdgeTag};
+use crate::graph::store::Graph;
 use crate::region::{Cleanup, HandlerMetadata, Region, RegionError};
 
-use super::{Cfg, CfgStore};
+use super::Cfg;
 
 /// The fields a [`Cfg`] serializes, before they are checked.
 #[derive(serde::Deserialize)]
 #[serde(bound(deserialize = "I: serde::Deserialize<'de>, E: serde::Deserialize<'de>"))]
 pub(super) struct CfgDocument<I, E> {
-    graph: CfgStore<I, E>,
+    graph: Graph<BlockDocument<I>, Edge<E>, BlockTag, EdgeTag>,
     entry: BlockId,
     regions: Vec<Region>,
     /// Absent from documents written before cleanup records existed.
     #[serde(default)]
     cleanups: HandlerMetadata<Cleanup>,
+}
+
+/// One block as a document writes it: the fields [`BasicBlock`] serializes.
+#[derive(serde::Deserialize)]
+#[serde(rename = "BasicBlock")]
+struct BlockDocument<I> {
+    instructions: Vec<I>,
+    label: Option<String>,
+}
+
+/// The fields of a [`Cfg`] as they are written, borrowed.
+#[derive(Serialize)]
+#[serde(rename = "Cfg")]
+struct CfgFields<'c, G> {
+    graph: G,
+    entry: BlockId,
+    regions: &'c [Region],
+    cleanups: &'c HandlerMetadata<Cleanup>,
+}
+
+/// The store of a [`Cfg`], each block written with its instructions.
+struct Blocks<'c, I, E>(&'c Cfg<I, E>);
+
+impl<I: Serialize, E: Serialize> Serialize for Blocks<'_, I, E> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let cfg = self.0;
+        cfg.graph.serialize_nodes_with(serializer, |slot| {
+            BasicBlock::new(&cfg.instructions[slot.range()], slot.label.as_deref())
+        })
+    }
+}
+
+impl<I: Serialize, E: Serialize> Serialize for Cfg<I, E> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CfgFields {
+            graph: Blocks(self),
+            entry: self.entry,
+            regions: &self.regions,
+            cleanups: &self.cleanups,
+        }
+        .serialize(serializer)
+    }
 }
 
 /// Why a serialized CFG was rejected.
@@ -54,8 +106,20 @@ impl<I, E> TryFrom<CfgDocument<I, E>> for Cfg<I, E> {
     type Error = DocumentError;
 
     fn try_from(document: CfgDocument<I, E>) -> Result<Self, DocumentError> {
+        let mut instructions = Vec::new();
+        let graph = document.graph.map_nodes(|block| {
+            let start = instructions.len();
+            let len = block.instructions.len();
+            instructions.extend(block.instructions);
+            BlockSlot {
+                start,
+                len,
+                label: block.label,
+            }
+        });
         let cfg = Self {
-            graph: document.graph,
+            graph,
+            instructions,
             entry: document.entry,
             regions: document.regions,
             cleanups: document.cleanups,

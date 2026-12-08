@@ -94,7 +94,7 @@ impl RegionDiff {
     ///     let mut ids = vec![cfg.entry()];
     ///     for &instructions in blocks {
     ///         let block = cfg.new_block();
-    ///         cfg.block_mut(block).instructions_mut().extend_from_slice(instructions);
+    ///         cfg.block_mut(block).extend_from_slice(instructions);
     ///         cfg.add_edge(ids[ids.len() - 1], block, EdgeKind::Fallthrough);
     ///         ids.push(block);
     ///     }
@@ -321,7 +321,6 @@ mod tests {
         for &count in counts {
             let block = cfg.new_block();
             cfg.block_mut(block)
-                .instructions_mut()
                 .extend((0..count).map(|op| u32::try_from(op).expect("a small count")));
             cfg.add_edge(blocks[blocks.len() - 1], block, EdgeKind::Fallthrough);
             blocks.push(block);
@@ -535,7 +534,6 @@ mod tests {
         for role in 0..count {
             let length = 1 + rng.below(4);
             cfg.block_mut(id(role))
-                .instructions_mut()
                 .extend((0..length).map(|op| u32::try_from(op).expect("a small count")));
         }
         for role in 1..count {
@@ -631,7 +629,7 @@ mod tests {
         let link = cfg.outgoing(block).next().expect("block links to next");
         cfg.remove_edge(link);
         let moved = cfg.block(next).instructions().to_vec();
-        cfg.block_mut(block).instructions_mut().extend(moved);
+        cfg.block_mut(block).extend(moved);
         let leaving: Vec<EdgeId> = cfg.outgoing(next).collect();
         for edge in leaving {
             cfg.redirect_edge_source(edge, block);

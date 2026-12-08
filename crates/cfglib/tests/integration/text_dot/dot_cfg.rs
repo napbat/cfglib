@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use cfglib::{
-    BasicBlock, BlockId, Cfg, DisplayInstr, DotEdgeAttributes, DotEdgeStyle, DotStyle, Edge,
-    EdgeId, EdgeKind, FilteredEdges, Probability, control_flow_edge_attributes, render, to_dot,
+    BlockId, Cfg, DisplayInstr, DotEdgeAttributes, DotEdgeStyle, DotStyle, Edge, EdgeId, EdgeKind,
+    FilteredEdges, Probability, control_flow_edge_attributes, render, to_dot,
 };
 
 use crate::golden::assert_golden;
@@ -228,9 +228,7 @@ fn write_dot_streams_the_same_text_as_to_dot() {
 fn a_consumer_style_over_a_cfg_uses_the_same_writer_and_the_control_flow_hook() {
     let cfg = try_finally();
     let style = DotStyle::new(
-        |id, block: &BasicBlock<Line>| {
-            Cow::Owned(format!("{id} ({} instr)", block.instructions().len()))
-        },
+        |id, block: &[Line]| Cow::Owned(format!("{id} ({} instr)", block.len())),
         control_flow_edge_attributes as DotEdgeStyle<EdgeId, Edge>,
     )
     .named("flow")

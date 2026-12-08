@@ -134,7 +134,7 @@ pub fn try_catch_with(pad: Vec<Stmt>) -> Try {
     cfg.block_mut(body)
         .push(Stmt::text("risky()").with_effect("io"));
     let pad_block = cfg.new_block();
-    cfg.block_mut(pad_block).instructions_mut().extend(pad);
+    cfg.block_mut(pad_block).extend(pad);
     let join = cfg.new_block();
     cfg.block_mut(join)
         .push(Stmt::text("return").with_effect("exit"));

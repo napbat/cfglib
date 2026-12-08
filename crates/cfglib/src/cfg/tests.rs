@@ -64,7 +64,7 @@ fn split_block_preserves_outgoing_edge_identity_and_metadata() {
     let mut cfg = Cfg::<u32>::new();
     let source = cfg.entry();
     let sink = cfg.new_block();
-    cfg.block_mut(source).instructions_mut().extend([1, 2]);
+    cfg.block_mut(source).extend([1, 2]);
     let outgoing = cfg.add_edge(
         source,
         sink,
@@ -90,9 +90,7 @@ fn split_block_preserves_outgoing_edge_identity_and_metadata() {
 fn split_points_are_atomic_and_instruction_neutral() {
     let mut cfg = Cfg::<_, u8>::with_edge_payload();
     let entry = cfg.entry();
-    cfg.block_mut(entry)
-        .instructions_mut()
-        .extend(["a", "may_throw", "c"]);
+    cfg.block_mut(entry).extend(["a", "may_throw", "c"]);
 
     let point = |at, payload| (at, Edge::new(EdgeKind::Fallthrough).with_payload(payload));
     let error = cfg
@@ -132,7 +130,7 @@ fn split_points_are_atomic_and_instruction_neutral() {
 fn splitting_at_no_point_changes_nothing() {
     let mut cfg = Cfg::<u32>::new();
     let entry = cfg.entry();
-    cfg.block_mut(entry).instructions_mut().extend([1, 2]);
+    cfg.block_mut(entry).extend([1, 2]);
     let (blocks, rewrite) = cfg
         .split_block_at_points(entry, core::iter::empty::<(usize, EdgeKind)>())
         .unwrap();

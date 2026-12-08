@@ -76,6 +76,49 @@ where
     Ok(emitter.unresolved)
 }
 
+/// The number of normal edges that [`add_normal_edges`] adds at most for the
+/// blocks that `leaders` starts: for each block end, its given edges, or each
+/// transfer of its flow, or of its continuation, that `policy` keeps and that
+/// enters an instruction start of `addresses`.
+pub(super) fn normal_edge_bound<I: AddressInstruction, E>(
+    instructions: &[I],
+    addresses: &[I::Address],
+    transfers: &AddressTransfers<I>,
+    leaders: &[bool],
+    policy: CallPolicy,
+    normal: &Normal<I::Address, E>,
+) -> usize {
+    let count = instructions.len();
+    (0..count)
+        .filter(|&position| position + 1 == count || leaders[position + 1])
+        .map(|position| {
+            let instruction = &instructions[position];
+            let source = instruction.address();
+            if let Normal::Given(given) = normal
+                && let Some(edges) = given.get(&source)
+            {
+                return edges.len();
+            }
+            let end = instruction.end_address();
+            let enters = |target: Option<I::Address>| {
+                target.is_some_and(|target| addresses.binary_search(&target).is_ok())
+            };
+            transfers
+                .binary_search_by_key(&position, |(position, _)| *position)
+                .ok()
+                .map(|transfer| &transfers[transfer].1)
+                .filter(|flow| ends_block(flow, policy))
+                .map_or(usize::from(enters(end)), |flow| {
+                    flow.transfers(source, end)
+                        .filter(|transfer| {
+                            !is_flattened(&transfer.role, policy) && enters(transfer.target)
+                        })
+                        .count()
+                })
+        })
+        .sum()
+}
+
 struct AddressEdgeEmitter<'a, I: AddressInstruction, E, F> {
     cfg: &'a mut Cfg<I, E>,
     addresses: &'a [I::Address],

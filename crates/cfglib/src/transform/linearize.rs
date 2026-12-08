@@ -479,10 +479,8 @@ mod tests {
     fn linearize_custom_order() {
         let mut cfg = Cfg::new();
         let b = cfg.new_block();
-        cfg.block_mut(cfg.entry())
-            .instructions_mut()
-            .push(ff("entry"));
-        cfg.block_mut(b).instructions_mut().push(ff("b"));
+        cfg.block_mut(cfg.entry()).push(ff("entry"));
+        cfg.block_mut(b).push(ff("b"));
         cfg.add_edge(cfg.entry(), b, EdgeKind::Fallthrough);
         // Reverse order: b first, then entry.
         let out = linear(&cfg, BlockOrder::Custom(alloc::vec![b, cfg.entry()]));

@@ -5,8 +5,8 @@
 //! later.
 
 use cfglib::{
-    BasicBlock, Cfg, Edge, ExceptionFlow, Graph, HandlerMetadata, HornClauses, KeyedGraph,
-    NodeOrder, Region, ScopeGraph,
+    Cfg, Edge, ExceptionFlow, Graph, HandlerMetadata, HornClauses, KeyedGraph, NodeOrder, Region,
+    ScopeGraph,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -50,7 +50,6 @@ fn assert_rejects_garbage<T: DeserializeOwned>(name: &str) {
 #[test]
 fn every_document_type_rejects_text_that_is_not_one_of_its_values() {
     assert_rejects_garbage::<Cfg<Op, Route>>("Cfg");
-    assert_rejects_garbage::<BasicBlock<Op>>("BasicBlock");
     assert_rejects_garbage::<Edge<Route>>("Edge");
     assert_rejects_garbage::<Region>("Region");
     assert_rejects_garbage::<HandlerMetadata<u32>>("HandlerMetadata");

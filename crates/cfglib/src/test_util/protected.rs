@@ -21,9 +21,7 @@ pub(crate) fn protected_region<I>(
     cfg.add_edge(cfg.entry(), protected, EdgeKind::Fallthrough);
     cfg.add_edge(protected, normal, EdgeKind::Fallthrough);
     cfg.add_edge(protected, handler, EdgeKind::ExceptionUnwind);
-    cfg.block_mut(protected)
-        .instructions_mut()
-        .extend(instructions);
+    cfg.block_mut(protected).extend(instructions);
     (cfg, [protected, normal, handler])
 }
 

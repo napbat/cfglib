@@ -70,7 +70,7 @@ fn a_changed_instruction_count_is_a_match_flagged_as_changed() {
     let left = loop_into(|blocks| blocks[0]);
     let mut right = loop_into(|blocks| blocks[0]);
     let body = BlockId::from_index(2);
-    right.block_mut(body).instructions_mut().push(7);
+    right.block_mut(body).push(7);
 
     let diff = CfgDiff::compute(&left, &right);
     assert!(diff.left_only.is_empty() && diff.right_only.is_empty());

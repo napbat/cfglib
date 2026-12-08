@@ -167,7 +167,7 @@ fn splitting_a_handler_body_block_keeps_the_whole_body_known() {
     let mut cfg = Cfg::<u32>::new();
     let body = cfg.entry();
     let handler = cfg.new_block();
-    cfg.block_mut(handler).instructions_mut().extend([1, 2]);
+    cfg.block_mut(handler).extend([1, 2]);
     cfg.add_edge(body, handler, EdgeKind::ExceptionHandler);
     let owner = cfg
         .add_region(region([body], vec![catch(handler)]))
@@ -185,7 +185,7 @@ fn splitting_a_cleanup_exit_block_moves_the_exit_point_to_the_tail() {
     let body = cfg.entry();
     let cleanup = cfg.new_block();
     let exit = cfg.new_block();
-    cfg.block_mut(cleanup).instructions_mut().extend([1, 2]);
+    cfg.block_mut(cleanup).extend([1, 2]);
     cfg.add_edge(body, cleanup, EdgeKind::Fallthrough);
     cfg.add_edge(cleanup, exit, EdgeKind::Fallthrough);
     let owner = cfg

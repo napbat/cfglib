@@ -228,8 +228,9 @@ pub use block::{BasicBlock, BlockId, BlockTag};
 pub use builder::{
     AddressBuildError, AddressCfgOptions, AddressEdgeInfo, AddressGraph, AddressHandler,
     AddressHandlerKind, AddressInstruction, AddressSpace, BuildError, CallPolicy, CfgBuilder,
-    GivenEdge, GivenEdges, HopEnd, JumpResolution, UnwindEnd, UnwindHop, UnwindPath, UnwindRoute,
-    UnwindStep, build_address_cfg, resolve_jump_edges,
+    GivenEdge, GivenEdges, HopEnd, InstructionBlocks, InstructionBlocksIter, JumpResolution,
+    UnwindEnd, UnwindHop, UnwindPath, UnwindRoute, UnwindStep, build_address_cfg,
+    resolve_jump_edges,
 };
 pub use cfg::{
     Cfg, CfgEdge, SemanticValidator, SplitPointError, control_flow_edge_attributes,
