@@ -4,7 +4,7 @@
 use std::fmt::Debug;
 
 use cfglib::{
-    BasicBlock, BlockId, Cfg, DisplayInstr, DominatorTree, Edge, EdgeId, EdgeKind, ExceptionFlow,
+    BlockId, Cfg, DisplayInstr, DominatorTree, Edge, EdgeId, EdgeKind, ExceptionFlow,
     ExceptionPhase, NodeOrder, Probability, verify,
 };
 use serde_json::{Value, json};
@@ -250,12 +250,8 @@ fn a_cfg_edge_payload_of_the_exception_model_round_trips() {
 }
 
 #[test]
-fn a_block_and_an_edge_round_trip_on_their_own() {
+fn an_edge_round_trips_on_its_own() {
     let cfg = rich_cfg();
-    for block in cfg.blocks() {
-        let decoded: BasicBlock<Op> = round_trip(block);
-        assert_eq!(&decoded, block);
-    }
     for edge in cfg.edges() {
         let decoded: Edge<Route> = round_trip(edge.data());
         assert_eq!(&decoded, edge.data());

@@ -69,10 +69,7 @@ pub(crate) fn contract<I, E, R: Recorder>(
     }
 
     let target_label = cfg.block(target).label().map(String::from);
-    let target_instructions = core::mem::take(cfg.block_mut(target).instructions_mut());
-    cfg.block_mut(source)
-        .instructions_mut()
-        .extend(target_instructions);
+    cfg.move_instructions(target, source);
     if cfg.block(source).label().is_none()
         && let Some(label) = target_label
     {

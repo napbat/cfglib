@@ -166,10 +166,7 @@ impl<E: Payload> Builder<E> {
 
     pub fn block(&mut self, instructions: impl IntoIterator<Item = Inst>) -> BlockId {
         let block = self.cfg.new_block();
-        self.cfg
-            .block_mut(block)
-            .instructions_mut()
-            .extend(instructions);
+        self.cfg.block_mut(block).extend(instructions);
         block
     }
 

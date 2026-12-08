@@ -11,7 +11,8 @@ mod address;
 pub use address::{
     AddressBuildError, AddressCfgOptions, AddressEdgeInfo, AddressGraph, AddressHandler,
     AddressHandlerKind, AddressInstruction, AddressSpace, CallPolicy, GivenEdge, GivenEdges,
-    HopEnd, UnwindEnd, UnwindHop, UnwindPath, UnwindRoute, UnwindStep, build_address_cfg,
+    HopEnd, InstructionBlocks, InstructionBlocksIter, UnwindEnd, UnwindHop, UnwindPath,
+    UnwindRoute, UnwindStep, build_address_cfg,
 };
 
 extern crate alloc;
@@ -174,10 +175,7 @@ impl<I: FlowControl> BuildState<I> {
     }
 
     fn push(&mut self, instruction: I) {
-        self.cfg
-            .block_mut(self.current)
-            .instructions
-            .push(instruction);
+        self.cfg.block_mut(self.current).push(instruction);
     }
 
     fn end_block(&mut self, instruction: I) {
@@ -209,7 +207,7 @@ impl<I: FlowControl> BuildState<I> {
         let alternate = self.cfg.new_block();
         self.cfg
             .add_edge(*pre_block, alternate, EdgeKind::ConditionalFalse);
-        self.cfg.block_mut(alternate).instructions.push(instruction);
+        self.cfg.block_mut(alternate).push(instruction);
         self.current = alternate;
         Ok(())
     }
@@ -265,10 +263,7 @@ impl<I: FlowControl> BuildState<I> {
         let case_block = self.cfg.new_block();
         self.cfg
             .add_edge(*pre_block, case_block, EdgeKind::SwitchCase);
-        self.cfg
-            .block_mut(case_block)
-            .instructions
-            .push(instruction);
+        self.cfg.block_mut(case_block).push(instruction);
         self.current = case_block;
         Ok(())
     }
@@ -410,10 +405,7 @@ impl<I: FlowControl> BuildState<I> {
         let label_block = self.cfg.new_block();
         self.cfg
             .add_edge(self.current, label_block, EdgeKind::Fallthrough);
-        self.cfg
-            .block_mut(label_block)
-            .instructions
-            .push(instruction);
+        self.cfg.block_mut(label_block).push(instruction);
         self.current = label_block;
     }
 

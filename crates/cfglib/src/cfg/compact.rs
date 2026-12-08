@@ -88,6 +88,7 @@ impl<I, E> Cfg<I, E> {
     /// assert_eq!(renumbering.node(exit).unwrap().index(), 2);
     /// ```
     pub fn compact(&mut self, order: NodeOrder<'_, BlockTag>) -> Renumbering<BlockTag> {
+        self.reclaim_removed_instructions();
         let renumbering = self.graph.compact(order);
         self.renumber_metadata(&renumbering);
         renumbering

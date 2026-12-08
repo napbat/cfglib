@@ -453,10 +453,8 @@ fn lift_jump_edge_into_an_owned_target_continues_inline() {
     // entry(0) --Jump--> target(1): the jump is the target's only entry
     // and no region claims it, so the walk continues there directly.
     let target = cfg.new_block();
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("src"));
-    cfg.block_mut(target).instructions_mut().push(ff("dst"));
+    cfg.block_mut(cfg.entry()).push(ff("src"));
+    cfg.block_mut(target).push(ff("dst"));
 
     cfg.add_edge(cfg.entry(), target, EdgeKind::Jump);
 
@@ -477,11 +475,9 @@ fn lift_jump_into_a_claimed_target_enters_its_try() {
     // anchor, so the region is a try in place, not a goto to swept code.
     let target = cfg.new_block();
     let pad = cfg.new_block();
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("src"));
-    cfg.block_mut(target).instructions_mut().push(ff("dst"));
-    cfg.block_mut(pad).instructions_mut().push(ff("pad"));
+    cfg.block_mut(cfg.entry()).push(ff("src"));
+    cfg.block_mut(target).push(ff("dst"));
+    cfg.block_mut(pad).push(ff("pad"));
 
     cfg.add_edge(cfg.entry(), target, EdgeKind::Jump);
     cfg.add_region(crate::Region {
@@ -515,13 +511,11 @@ fn lift_jump_to_the_merge_converges_silently() {
     let target = cfg.new_block(); // 2
     let end = cfg.new_block(); // 3
     let jumper = cfg.new_block(); // 4
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("entry"));
-    cfg.block_mut(normal).instructions_mut().push(ff("normal"));
-    cfg.block_mut(target).instructions_mut().push(ff("dst"));
-    cfg.block_mut(end).instructions_mut().push(ff("end"));
-    cfg.block_mut(jumper).instructions_mut().push(ff("jumper"));
+    cfg.block_mut(cfg.entry()).push(ff("entry"));
+    cfg.block_mut(normal).push(ff("normal"));
+    cfg.block_mut(target).push(ff("dst"));
+    cfg.block_mut(end).push(ff("end"));
+    cfg.block_mut(jumper).push(ff("jumper"));
 
     cfg.add_edge(cfg.entry(), normal, EdgeKind::ConditionalTrue);
     cfg.add_edge(cfg.entry(), jumper, EdgeKind::ConditionalFalse);
@@ -555,14 +549,12 @@ fn lift_jump_into_a_sibling_arm_breaks_out_of_a_labeled_block() {
     let target = cfg.new_block(); // 3
     let other = cfg.new_block(); // 4
     let end = cfg.new_block(); // 5
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .push(ff("entry"));
-    cfg.block_mut(jumper).instructions_mut().push(ff("jumper"));
-    cfg.block_mut(normal).instructions_mut().push(ff("normal"));
-    cfg.block_mut(target).instructions_mut().push(ff("dst"));
-    cfg.block_mut(other).instructions_mut().push(ff("other"));
-    cfg.block_mut(end).instructions_mut().push(ff("end"));
+    cfg.block_mut(cfg.entry()).push(ff("entry"));
+    cfg.block_mut(jumper).push(ff("jumper"));
+    cfg.block_mut(normal).push(ff("normal"));
+    cfg.block_mut(target).push(ff("dst"));
+    cfg.block_mut(other).push(ff("other"));
+    cfg.block_mut(end).push(ff("end"));
 
     cfg.add_edge(cfg.entry(), jumper, EdgeKind::ConditionalTrue);
     cfg.add_edge(cfg.entry(), normal, EdgeKind::ConditionalFalse);

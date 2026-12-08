@@ -35,6 +35,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
@@ -48,10 +49,12 @@ use crate::flow::{CallSite, EdgeRole, Flow, UnresolvedTransfer};
 use crate::region::{Handler, HandlerBody, HandlerKind, HandlerRef, Region, RegionId};
 
 mod edges;
+mod instruction_blocks;
 mod leaders;
 mod route;
 
-use edges::{Normal, add_exception_edges, add_normal_edges};
+use edges::{Normal, add_exception_edges, add_normal_edges, normal_edge_bound};
+pub use instruction_blocks::{InstructionBlocks, InstructionBlocksIter};
 use leaders::{collect_flow_leaders, collect_given_leaders};
 
 pub use route::{HopEnd, UnwindEnd, UnwindHop, UnwindPath, UnwindRoute, UnwindStep};
@@ -100,6 +103,29 @@ pub trait AddressInstruction {
     /// cannot throw, pruning their unwind edges.
     fn retains_exception_edge(&self) -> bool {
         true
+    }
+}
+
+/// A shared instruction reads as the instruction it holds, so a consumer can
+/// hand out one decoded instruction to many readers without a copy.
+impl<T: AddressInstruction + ?Sized> AddressInstruction for Arc<T> {
+    type Address = T::Address;
+    type CaseKey = T::CaseKey;
+
+    fn address(&self) -> Self::Address {
+        (**self).address()
+    }
+
+    fn end_address(&self) -> Option<Self::Address> {
+        (**self).end_address()
+    }
+
+    fn flow(&self) -> Flow<Self::Address, Self::CaseKey> {
+        (**self).flow()
+    }
+
+    fn retains_exception_edge(&self) -> bool {
+        (**self).retains_exception_edge()
     }
 }
 
@@ -424,7 +450,7 @@ pub struct AddressGraph<I: AddressInstruction, E> {
     /// The constructed graph, instructions distributed into blocks.
     pub cfg: Cfg<I, E>,
     /// The block containing each instruction address.
-    pub instruction_blocks: BTreeMap<I::Address, BlockId>,
+    pub instruction_blocks: InstructionBlocks<I::Address>,
     /// One region handler per input handler-table entry, in table order.
     pub handler_refs: Vec<HandlerRef>,
     /// Transfers whose destination is outside the recovered instruction set.
@@ -551,12 +577,19 @@ pub fn build_address_cfg<I: AddressInstruction, E>(
         CallPolicy::Flatten => collect_call_sites::<I>(&addresses, &transfers),
     };
 
+    let edge_bound = normal_edge_bound(
+        &instructions,
+        &addresses,
+        &transfers,
+        &leaders,
+        options.calls,
+        &normal,
+    );
     let Populated {
         mut cfg,
-        instruction_blocks,
         blocks_by_instruction,
         terminators,
-    } = populate_blocks(instructions, &addresses, &leaders);
+    } = populate_blocks(instructions, &leaders, edge_bound);
     if let Some(position) = entry_position {
         cfg.set_entry(blocks_by_instruction[position]);
     }
@@ -584,7 +617,7 @@ pub fn build_address_cfg<I: AddressInstruction, E>(
 
     Ok(AddressGraph {
         cfg,
-        instruction_blocks,
+        instruction_blocks: InstructionBlocks::new(addresses, blocks_by_instruction),
         handler_refs,
         unresolved_transfers,
         calls,
@@ -608,7 +641,9 @@ fn inspect_instructions<I: AddressInstruction>(
     let mut previous_address = None;
     let mut code_end = None;
     let mut addresses = Vec::with_capacity(instructions.len());
-    let mut transfers = Vec::new();
+    // At most every instruction ends its block. The list lives only for the
+    // build, so one allocation of the bound is cheaper than its growth.
+    let mut transfers = Vec::with_capacity(instructions.len());
     for instruction in instructions {
         let address = instruction.address();
         let end = instruction
@@ -657,14 +692,13 @@ fn collect_call_sites<I: AddressInstruction>(
     addresses: &[I::Address],
     transfers: &AddressTransfers<I>,
 ) -> Vec<CallSite<I::Address>> {
-    transfers
-        .iter()
-        .filter(|(_, flow)| flow.is_call())
-        .map(|&(position, ref flow)| CallSite {
-            source: addresses[position],
-            target: flow.direct_target(),
-        })
-        .collect()
+    let calls = transfers.iter().filter(|(_, flow)| flow.is_call());
+    let mut sites = Vec::with_capacity(calls.clone().count());
+    sites.extend(calls.map(|&(position, ref flow)| CallSite {
+        source: addresses[position],
+        target: flow.direct_target(),
+    }));
+    sites
 }
 
 struct HandlerIndex {
@@ -683,6 +717,13 @@ fn validate_handlers<A: AddressSpace>(
     let mut ranges = Vec::with_capacity(handlers.len());
     let mut entries = Vec::with_capacity(handlers.len());
     let mut kinds = Vec::with_capacity(handlers.len());
+    if handlers.is_empty() {
+        return Ok(HandlerIndex {
+            ranges,
+            entries,
+            kinds,
+        });
+    }
     let mut range_starts = vec![0usize; addresses.len() + 1];
     let mut range_ends = vec![0usize; addresses.len() + 1];
     for handler in handlers {
@@ -735,41 +776,44 @@ fn validate_handlers<A: AddressSpace>(
 
 struct Populated<I: AddressInstruction, E> {
     cfg: Cfg<I, E>,
-    instruction_blocks: BTreeMap<I::Address, BlockId>,
     blocks_by_instruction: Vec<BlockId>,
     terminators: Vec<(BlockId, usize)>,
 }
 
+/// Moves the instructions into the blocks that `leaders` starts, in a graph
+/// with room for `edge_bound` edges.
+///
+/// The instructions become the graph's instruction list as they are, each
+/// block the run of them from its leader, so nothing moves or allocates per
+/// block, and the graph allocates one time at its exact size.
 fn populate_blocks<I: AddressInstruction, E>(
     instructions: Vec<I>,
-    addresses: &[I::Address],
     leaders: &[bool],
+    edge_bound: usize,
 ) -> Populated<I, E> {
-    let mut cfg = Cfg::with_edge_payload();
-    let mut current = cfg.entry();
-    let mut blocks_by_instruction = Vec::with_capacity(instructions.len());
-    let mut terminators = Vec::new();
-    for (position, instruction) in instructions.into_iter().enumerate() {
-        if position != 0 && leaders[position] {
-            terminators.push((current, position - 1));
-            current = cfg.new_block();
-        }
-        cfg.block_mut(current).push(instruction);
-        blocks_by_instruction.push(current);
+    let count = instructions.len();
+    let block_count = 1 + leaders.iter().skip(1).filter(|&&leads| leads).count();
+    let mut cfg = Cfg::with_capacity(block_count, edge_bound, instructions);
+    let mut blocks_by_instruction = Vec::with_capacity(count);
+    let mut terminators = Vec::with_capacity(block_count);
+    let mut start = 0;
+    while start < count {
+        let end = leaders[start + 1..]
+            .iter()
+            .position(|&leads| leads)
+            .map_or(count, |offset| start + 1 + offset);
+        let block = if start == 0 {
+            cfg.entry()
+        } else {
+            cfg.new_block()
+        };
+        cfg.assign_instructions(block, start..end);
+        blocks_by_instruction.resize(end, block);
+        terminators.push((block, end - 1));
+        start = end;
     }
-    if !addresses.is_empty() {
-        terminators.push((current, addresses.len() - 1));
-    }
-    // Instruction starts are strictly increasing, so the map builds in bulk
-    // instead of descending the tree once per instruction.
-    let instruction_blocks = addresses
-        .iter()
-        .copied()
-        .zip(blocks_by_instruction.iter().copied())
-        .collect();
     Populated {
         cfg,
-        instruction_blocks,
         blocks_by_instruction,
         terminators,
     }

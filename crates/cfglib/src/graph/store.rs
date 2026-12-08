@@ -137,6 +137,7 @@ mod edge;
 mod id;
 mod liveness;
 mod node_order;
+mod nodes;
 mod relocate;
 mod renumbering;
 #[cfg(feature = "serde")]
@@ -194,14 +195,11 @@ fn empty_slice<T>() -> Box<[T]> {
 /// assert_eq!(graph.successors(definition).collect::<Vec<_>>(), [call, other]);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
     serde(
-        bound(
-            serialize = "N: serde::Serialize, E: serde::Serialize",
-            deserialize = "N: serde::Deserialize<'de>, E: serde::Deserialize<'de>"
-        ),
+        bound(deserialize = "N: serde::Deserialize<'de>, E: serde::Deserialize<'de>"),
         try_from = "validate::Stored<N, E, NT>"
     )
 )]
@@ -221,12 +219,7 @@ pub struct Graph<N, E, NT: IdTag = NodeTag, ET: IdTag = EdgeTag> {
     live_edge_count: usize,
     /// Replacement adjacency runs, present only once an edge has been
     /// redirected; see [`redirect_edge_source`](Graph::redirect_edge_source).
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
     relocations: Option<Box<Relocations>>,
-    #[cfg_attr(feature = "serde", serde(skip))]
     edge_tag: PhantomData<fn() -> ET>,
 }
 

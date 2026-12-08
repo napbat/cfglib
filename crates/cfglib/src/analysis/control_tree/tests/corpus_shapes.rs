@@ -140,7 +140,7 @@ fn every_corpus_shape_structures_without_a_goto_with_code_and_without() {
     for (title, cfg) in shapes(SHAPES) {
         let mut empty = cfg.clone();
         for block in cfg.block_ids() {
-            empty.block_mut(block).instructions_mut().clear();
+            empty.block_mut(block).clear();
         }
         let graphs = [
             (format!("{title}, with code"), cfg),

@@ -466,9 +466,7 @@ mod tests {
 
     fn block(cfg: &mut Cfg<u32>, instructions: &[u32]) -> BlockId {
         let block = cfg.new_block();
-        cfg.block_mut(block)
-            .instructions_mut()
-            .extend_from_slice(instructions);
+        cfg.block_mut(block).extend_from_slice(instructions);
         block
     }
 
@@ -693,9 +691,7 @@ mod tests {
             }
             let id = |role: usize| BlockId::from_index(slots[role]);
             for (role, content) in self.contents.iter().enumerate() {
-                cfg.block_mut(id(role))
-                    .instructions_mut()
-                    .extend_from_slice(content);
+                cfg.block_mut(id(role)).extend_from_slice(content);
             }
             for &(source, target, kind) in edges {
                 cfg.add_edge(id(source), id(target), kind);

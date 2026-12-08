@@ -263,7 +263,7 @@ fn simplify_keeps_a_catch_pad_whose_statements_were_removed() {
         region,
         ..
     } = try_catch_with(vec![Stmt::text("unused = 1").defining("unused")]);
-    cfg.block_mut(pad).instructions_mut().clear();
+    cfg.block_mut(pad).clear();
 
     simplify_mapped(&mut cfg);
 
@@ -299,9 +299,7 @@ fn splitting_a_protected_block_keeps_both_halves_protected() {
         region,
         ..
     } = try_catch(&["log(e)"]);
-    cfg.block_mut(body)
-        .instructions_mut()
-        .insert(0, Stmt::text("prepare()"));
+    cfg.block_mut(body).insert(0, Stmt::text("prepare()"));
 
     let tail = cfg.split_block(body, 1, EdgeKind::Fallthrough);
 

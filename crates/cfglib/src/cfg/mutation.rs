@@ -14,7 +14,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use smallvec::SmallVec;
 
-use crate::block::{BasicBlock, BlockId};
+use crate::block::{BlockId, BlockSlot};
 use crate::edge::{Edge, EdgeId};
 use crate::graph::view::Direction;
 use crate::rewrite::Rewrite;
@@ -24,7 +24,7 @@ use super::{Cfg, SplitPointError};
 impl<I, E> Cfg<I, E> {
     /// Allocate a new empty block and return its id.
     pub fn new_block(&mut self) -> BlockId {
-        self.graph.add_node(BasicBlock::new())
+        self.graph.add_node(BlockSlot::new())
     }
 
     /// Remove a block and every edge incident to it.
@@ -228,9 +228,10 @@ impl<I, E> Cfg<I, E> {
     /// outgoing edges of `id` into a new block, and join the two with
     /// `fallthrough`. Returns the new block and the inserted edge.
     fn split_off(&mut self, id: BlockId, at: usize, fallthrough: Edge<E>) -> (BlockId, EdgeId) {
-        let tail_instructions: Vec<I> = self.block_mut(id).instructions.split_off(at);
+        let len = self.graph.node(id).len;
+        assert!(at <= len, "split point {at} exceeds the block length {len}");
         let tail = self.new_block();
-        self.block_mut(tail).instructions = tail_instructions;
+        self.split_instructions(id, at, tail);
 
         self.move_outgoing_edges(id, tail);
         self.extend_exception_metadata_to_tail(id, tail);

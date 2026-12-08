@@ -47,7 +47,7 @@ impl<I, E> Cfg<I, E> {
         label: impl Fn(&I) -> Cow<'_, str>,
     ) -> fmt::Result {
         let style = DotStyle::new(
-            |id, block: &BasicBlock<I>| Cow::Owned(block_label(id, block, &label)),
+            |id, _: &[I]| Cow::Owned(block_label(id, self.block(id), &label)),
             control_flow_edge_attributes,
         )
         .named("cfg")
@@ -133,7 +133,7 @@ pub fn control_flow_edge_attributes<E>(_edge: EdgeId, data: &Edge<E>) -> DotEdge
 /// identity, and one line per instruction.
 fn block_label<I>(
     id: BlockId,
-    block: &BasicBlock<I>,
+    block: BasicBlock<'_, I>,
     label: &impl Fn(&I) -> Cow<'_, str>,
 ) -> String {
     let mut text = String::new();

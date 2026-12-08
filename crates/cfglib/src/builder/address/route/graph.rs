@@ -161,7 +161,7 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
         &self,
         routes: &[UnwindRoute<I::Address>],
     ) -> Result<Vec<Vec<BlockId>>, AddressBuildError<I::Address>> {
-        let addresses: Vec<I::Address> = self.instruction_blocks.keys().copied().collect();
+        let addresses = self.instruction_blocks.addresses();
         let code_end = self
             .cfg
             .blocks()
@@ -170,7 +170,7 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
             .max();
         let mut protected = Vec::with_capacity(routes.len());
         for (index, route) in routes.iter().enumerate() {
-            let positions = range_positions(&route.protected, code_end, &addresses)?;
+            let positions = range_positions(&route.protected, code_end, addresses)?;
             check_resume(index, route)?;
             let mut blocks = Vec::new();
             for &address in &addresses[positions] {
@@ -192,9 +192,9 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
 
     /// The block that starts at `address`.
     fn leading_block(&self, address: I::Address) -> Result<BlockId, AddressBuildError<I::Address>> {
-        let block = *self
+        let block = self
             .instruction_blocks
-            .get(&address)
+            .get(address)
             .ok_or(AddressBuildError::MissingHandlerEntry { address })?;
         let leads = self
             .cfg
@@ -274,10 +274,8 @@ fn clone_region<I: Clone, E: Clone>(
         .collect();
     let mut edges = Vec::new();
     for (&original, &copy) in &copies {
-        let block = cfg.block(original);
-        let instructions = block.instructions().to_vec();
-        let label = block.label().map(String::from);
-        cfg.block_mut(copy).instructions_mut().extend(instructions);
+        let label = cfg.block(original).label().map(String::from);
+        cfg.clone_instructions(original, copy);
         if let Some(label) = label {
             cfg.block_mut(copy).set_label(label);
         }

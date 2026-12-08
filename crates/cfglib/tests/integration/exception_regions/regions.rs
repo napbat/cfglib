@@ -151,7 +151,7 @@ fn structuring_ignores_a_removed_region_but_still_structures_the_live_one() {
     first.cfg.add_edge(second_body, tail, EdgeKind::Fallthrough);
     first.cfg.add_edge(second_pad, tail, EdgeKind::Fallthrough);
     // `join` now continues into the second try, so it must not return.
-    first.cfg.block_mut(first.join).instructions_mut().clear();
+    first.cfg.block_mut(first.join).clear();
     let live = protect(&mut first.cfg, &[second_body], vec![catch(second_pad)]);
     first.cfg.remove_region(first.region);
 

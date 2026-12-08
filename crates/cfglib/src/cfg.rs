@@ -4,7 +4,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::block::{BasicBlock, BlockId, BlockTag};
+use crate::block::{BasicBlock, BlockId, BlockSlot, BlockTag};
 use crate::edge::{Edge, EdgeId, EdgeTag};
 use crate::graph::edge_view::EdgeRef;
 use crate::graph::store::Graph;
@@ -16,6 +16,7 @@ mod compact;
 #[cfg(feature = "serde")]
 mod document;
 mod dot;
+mod instructions;
 mod listing;
 mod mutation;
 mod regions;
@@ -23,10 +24,12 @@ mod subgraph;
 mod verify;
 mod view;
 
-/// The store a [`Cfg`] is built on: blocks as nodes, edges as edges.
-pub(crate) type CfgStore<I, E> = Graph<BasicBlock<I>, Edge<E>, BlockTag, EdgeTag>;
+/// The store a [`Cfg`] is built on: blocks as nodes, edges as edges. A node
+/// holds its block's range of the CFG's instruction list.
+pub(crate) type CfgStore<E> = Graph<BlockSlot, Edge<E>, BlockTag, EdgeTag>;
 
 pub use dot::control_flow_edge_attributes;
+pub use instructions::BasicBlockMut;
 pub use listing::parse_cfg_listing;
 pub use verify::{SemanticValidator, verify, verify_semantics};
 
@@ -75,29 +78,35 @@ impl core::error::Error for SplitPointError {}
 
 /// A control-flow graph over instruction type `I` and edge payload `E`.
 ///
-/// The graph itself is a [`Graph`] whose nodes are [`BasicBlock`]s and whose
+/// The graph itself is a [`Graph`] whose nodes are basic blocks and whose
 /// edges are [`Edge`]s; the CFG adds the entry block and the exception
 /// metadata that make it a *control-flow* graph. Identities are therefore the
 /// store's: stable until [`compact`](Self::compact) renumbers them and
 /// reports the change.
 ///
+/// The instructions of all blocks live in one list, and each block is a
+/// range of it, so building a graph does not allocate once per block.
+/// Appending to the block that ends the list, or to an empty block, is
+/// amortized constant time; an edit elsewhere moves the instructions after
+/// it.
+///
 /// `E = ()` retains the compact unannotated form. A frontend can instead use
 /// `Cfg<I, E>` to keep format-specific edge provenance without teaching
 /// cfglib about that format.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
     serde(
-        bound(
-            serialize = "I: serde::Serialize, E: serde::Serialize",
-            deserialize = "I: serde::Deserialize<'de>, E: serde::Deserialize<'de>"
-        ),
+        bound(deserialize = "I: serde::Deserialize<'de>, E: serde::Deserialize<'de>"),
         try_from = "document::CfgDocument<I, E>"
     )
 )]
 pub struct Cfg<I, E = ()> {
-    pub(crate) graph: CfgStore<I, E>,
+    pub(crate) graph: CfgStore<E>,
+    /// The instructions of every block, each block a range of them. A
+    /// removed block keeps its range until compaction.
+    pub(crate) instructions: Vec<I>,
     /// Entry block.
     pub(crate) entry: BlockId,
     /// Exception-handler regions (optional; empty for simple ISAs).
@@ -131,10 +140,26 @@ impl<I, E> Cfg<I, E> {
     /// ```
     #[must_use]
     pub fn with_edge_payload() -> Self {
-        let mut graph = CfgStore::<I, E>::tagged();
-        let entry = graph.add_node(BasicBlock::new());
+        Self::with_store(CfgStore::<E>::tagged())
+    }
+
+    /// Creates an empty CFG as [`with_edge_payload`](Self::with_edge_payload)
+    /// does, with room for `blocks` blocks and `edges` edges, whose
+    /// instruction list is `instructions`: the caller assigns them to blocks.
+    pub(crate) fn with_capacity(blocks: usize, edges: usize, instructions: Vec<I>) -> Self {
+        let mut graph = CfgStore::<E>::tagged();
+        graph.reserve(blocks, edges);
+        let mut cfg = Self::with_store(graph);
+        cfg.instructions = instructions;
+        cfg
+    }
+
+    /// Creates the CFG of the empty store `graph` with a new entry block.
+    fn with_store(mut graph: CfgStore<E>) -> Self {
+        let entry = graph.add_node(BlockSlot::new());
         Self {
             graph,
+            instructions: Vec::new(),
             entry,
             regions: Vec::new(),
             cleanups: HandlerMetadata::new(),
@@ -174,22 +199,23 @@ impl<I, E> Cfg<I, E> {
     /// Panics if `id` names no block slot in this CFG.
     #[inline]
     #[must_use]
-    pub fn block(&self, id: BlockId) -> &BasicBlock<I> {
-        self.graph.node(id)
+    pub fn block(&self, id: BlockId) -> BasicBlock<'_, I> {
+        let slot = self.graph.node(id);
+        BasicBlock::new(&self.instructions[slot.range()], slot.label.as_deref())
     }
 
-    /// Mutable access to a block.
+    /// Mutable access to a block: its instructions and its label.
     ///
     /// # Panics
     ///
     /// Panics if `id` names no block slot in this CFG.
     #[inline]
-    pub fn block_mut(&mut self, id: BlockId) -> &mut BasicBlock<I> {
-        self.graph.node_mut(id)
+    pub fn block_mut(&mut self, id: BlockId) -> BasicBlockMut<'_, I, E> {
+        BasicBlockMut::new(self, id)
     }
 
     /// All live blocks in identity order.
-    pub fn blocks(&self) -> impl Iterator<Item = &BasicBlock<I>> + '_ {
+    pub fn blocks(&self) -> impl Iterator<Item = BasicBlock<'_, I>> + '_ {
         self.block_ids().map(|id| self.block(id))
     }
 

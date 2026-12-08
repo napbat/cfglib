@@ -145,11 +145,7 @@ fn instruction_blocks_maps_every_address_to_the_block_holding_it() {
         }
     }
     expected.sort_unstable();
-    let mapped: Vec<_> = graph
-        .instruction_blocks
-        .iter()
-        .map(|(&address, &block)| (address, block))
-        .collect();
+    let mapped: Vec<_> = graph.instruction_blocks.iter().collect();
     assert_eq!(mapped, expected);
 }
 

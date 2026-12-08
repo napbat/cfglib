@@ -103,7 +103,6 @@ fn copy_block<I: Clone, E: Clone>(
     let original = source.block(from);
     target
         .block_mut(to)
-        .instructions_mut()
         .extend(original.instructions().iter().cloned());
     if let Some(label) = original.label() {
         target.block_mut(to).set_label(label);

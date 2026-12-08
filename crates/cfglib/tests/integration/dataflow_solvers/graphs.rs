@@ -92,7 +92,7 @@ impl Shape {
         let mut ids = vec![cfg.entry()];
         ids.extend((1..self.blocks).map(|_| cfg.new_block()));
         for (id, instructions) in ids.iter().zip(code) {
-            cfg.block_mut(*id).instructions_mut().extend(instructions);
+            cfg.block_mut(*id).extend(instructions);
         }
         for &(source, target, kind) in &self.edges {
             cfg.add_edge(ids[source], ids[target], kind);

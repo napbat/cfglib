@@ -2,7 +2,7 @@
 
 use core::ops::Index;
 
-use crate::block::{BasicBlock, BlockId};
+use crate::block::BlockId;
 use crate::edge::{Edge, EdgeId};
 use crate::graph::edge_view::{EdgeRef, EdgeView};
 use crate::graph::view::{GraphView, NodeView, RootedView};
@@ -44,10 +44,11 @@ impl<I, E> GraphView for Cfg<I, E> {
 }
 
 impl<I, E> NodeView for Cfg<I, E> {
-    type NodeData = BasicBlock<I>;
+    /// A block's data is its instructions; [`Cfg::block`] adds its label.
+    type NodeData = [I];
 
-    fn node(&self, node: Self::NodeId) -> &Self::NodeData {
-        self.block(node)
+    fn node(&self, node: Self::NodeId) -> &[I] {
+        self.block(node).instructions()
     }
 }
 
@@ -96,18 +97,19 @@ impl<I, E> EdgeView for Cfg<I, E> {
 }
 
 impl<I, E> Index<BlockId> for Cfg<I, E> {
-    type Output = BasicBlock<I>;
+    type Output = [I];
 
-    /// Index into the CFG by [`BlockId`].
+    /// The instructions of a block, by [`BlockId`].
     ///
-    /// Equivalent to [`Cfg::block`] but usable with `cfg[id]` syntax.
+    /// Equivalent to [`Cfg::block`]`(id).instructions()` but usable with
+    /// `cfg[id]` syntax.
     ///
     /// # Panics
     ///
     /// Panics if `id` names no block slot in this CFG.
     #[inline]
-    fn index(&self, id: BlockId) -> &BasicBlock<I> {
-        self.block(id)
+    fn index(&self, id: BlockId) -> &[I] {
+        self.block(id).instructions()
     }
 }
 

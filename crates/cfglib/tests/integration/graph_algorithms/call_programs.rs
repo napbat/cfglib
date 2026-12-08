@@ -43,15 +43,9 @@ fn function(entry: &[Op], branch: &[Op], unreachable: &[Op]) -> Cfg<Op> {
     let mut cfg = Cfg::new();
     let taken = cfg.new_block();
     let orphan = cfg.new_block();
-    cfg.block_mut(cfg.entry())
-        .instructions_mut()
-        .extend_from_slice(entry);
-    cfg.block_mut(taken)
-        .instructions_mut()
-        .extend_from_slice(branch);
-    cfg.block_mut(orphan)
-        .instructions_mut()
-        .extend_from_slice(unreachable);
+    cfg.block_mut(cfg.entry()).extend_from_slice(entry);
+    cfg.block_mut(taken).extend_from_slice(branch);
+    cfg.block_mut(orphan).extend_from_slice(unreachable);
     cfg.add_edge(cfg.entry(), taken, EdgeKind::ConditionalTrue);
     cfg
 }

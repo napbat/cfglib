@@ -379,7 +379,7 @@ fn blocks_without_code_get_leaves_where_flow_enters_them() {
         ],
     );
     for empty in [1, 3, 5, 6] {
-        cfg.block_mut(blocks[empty]).instructions_mut().clear();
+        cfg.block_mut(blocks[empty]).clear();
     }
     let spl = decompose(&cfg);
     assert_eq!(spl.blocks().last(), Some(&blocks[6]));
@@ -444,7 +444,7 @@ fn a_goto_has_no_decomposition() {
             (1, 2, EdgeKind::Back),
         ],
     );
-    cfg.block_mut(blocks[1]).instructions_mut().clear();
+    cfg.block_mut(blocks[1]).clear();
     let goto = first_node(&cfg, |node| matches!(node, ControlNode::Goto { .. }));
     assert_eq!(obstacle(&cfg), SplError::Goto(goto));
 }
@@ -515,7 +515,7 @@ fn with_and_without_code(
     let (full, blocks) = build(count, edges);
     let mut emptied = full.clone();
     for &block in empty {
-        emptied.block_mut(blocks[block]).instructions_mut().clear();
+        emptied.block_mut(blocks[block]).clear();
     }
     let decompose = |cfg: &Cfg<&'static str>| {
         let tree = ControlTree::compute(cfg);

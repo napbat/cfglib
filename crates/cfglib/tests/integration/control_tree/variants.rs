@@ -108,7 +108,6 @@ fn a_span_reads_back_its_slice_of_the_instructions() {
     let mut cfg = Cfg::<&'static str>::new();
     let entry = cfg.entry();
     cfg.block_mut(entry)
-        .instructions_mut()
         .extend(["p0 = lane < 8", "y = a", "store y"]);
     let tree = ControlTree::compute(&cfg);
 
