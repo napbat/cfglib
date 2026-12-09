@@ -104,7 +104,10 @@ Follow the Cargo package layout:
   an event, an update and a solve descriptor alike. The open-graph types have no default,
   because their node is a consumer value rather than a dense id.
 - Use a `*Result` name only for a type in a `Result` position. Give each error type a name that
-  ends in `Error`, and implement `core::error::Error`.
+  ends in `Error`, and implement `core::error::Error`. An error that another error causes keeps
+  it and returns it from `source()`; do not replace a cause with its text.
+- Keep no process-wide state: no cache and no buffer pool in a `static` or a thread-local. The
+  caller owns a scratch and lends it to the `_in` form of a function.
 - Name a counting accessor `*_count` (`block_count`, `component_count`). Do not use `num_*`,
   and do not use `len` on a type that is not a collection. A collection or a range handle that
   the caller indexes keeps `len` and `is_empty` (`DenseBits`, `Fanout`, `DisjointSet`,
@@ -234,9 +237,11 @@ cargo run -p cfglib --example control-tree
 ```
 
 `mise run ci` also checks that each `Cargo.toml` has `[lints]` and that no `*.rs` file is longer
-than 1000 lines. If you change a dependency or a `cfg` gate, also run the two
-`x86_64-unknown-none` checks before you report the change: they prove that the crate stays
-`no_std`. `.github/workflows/lint.yml` runs the same checks.
+than 1000 lines, and runs the [allocation gates](#allocation-gates). If you change a dependency
+or a `cfg` gate, also run the two `x86_64-unknown-none` checks before you report the change:
+they prove that the crate stays `no_std`. The `Quality` workflow (`.github/workflows/lint.yml`)
+runs the cargo checks of the list above on GitHub Actions after a push to `main` and on each
+pull request. It does not run the allocation gates, the `[lints]` check or the size check.
 
 ## Performance
 
@@ -256,15 +261,12 @@ the tests, a build, one workload and its allocations.
 
 `mise run ci` runs `mise run heapguard`, which needs `cargo-heapguard`
 ([napbat/heapguard](https://github.com/napbat/heapguard)). It is a required tool, and mise does
-not install it:
-
-1. Clone napbat/heapguard beside this checkout, run `cargo install dylint-link --version 6.4.0
-   --locked`, and install its nightly with `rustc-dev` and `llvm-tools-preview`.
-2. Run `install.ps1`. It installs `cargo-heapguard` and the lint library to `~/.cargo/bin`.
-3. Install the Dylint driver of the same nightly in `~/.dylint_drivers/<toolchain>/dylint-driver`
-   (napbat/heapguard#1 states the steps while the install script does not build it).
-4. Use napbat/heapguard 7e2f428 or later. An earlier build stops in the mise environment
-   (napbat/heapguard#2) and takes a call through a type parameter as allocation-free (#3).
+not install it. Clone napbat/heapguard beside this checkout and run its `install.ps1`
+(`install.sh` on Linux and macOS). The script installs the nightly that heapguard pins, with
+`rustc-dev` and `llvm-tools-preview`, installs `dylint-link` when it is missing, and builds and
+installs `cargo-heapguard`, the lint library and the Dylint driver of that nightly. After a pull
+of napbat/heapguard, run the script again. `cargo-heapguard` runs the toolchain of its lint
+library, whatever toolchain mise sets in `RUSTUP_TOOLCHAIN`.
 
 The task gates the worklists, bit sets, epoch marks, edge chains, flow augmentation and
 fingerprint mixing of the solvers and the graph store.
@@ -273,8 +275,16 @@ witness of each listed function that can allocate. The gates run in the `deep` m
 the MIR of the dependencies, in `target/heapguard`.
 
 - When a change makes a gated function allocate, remove the allocation. Do not remove the gate.
-- Gate a function only after heapguard proves it allocation-free (`cargo-heapguard inspect
-  <function> --mode deep`). An assertion fails on an unknown effect: a call that heapguard cannot
-  resolve, such as a call through `dyn` or a function pointer.
-- `--assert-alloc-free` names one function by its whole path as the report shows it, optionally
-  after its crate name. `--assert-alloc-free-prefix` names every function of a module or a type.
+- Gate a function only after `cargo-heapguard inspect <function> --mode deep` proves it
+  allocation-free. An assertion fails on an unknown effect: a call that heapguard cannot
+  resolve, such as a call through `dyn`, through a function pointer that no immutable static
+  table holds, or into foreign code. heapguard resolves the calls of a generic function in each
+  instance that a gated function calls. A generic body alone that calls a trait method of a type
+  parameter is not allocation-free, so gate an instance, not the generic body.
+- `--assert-alloc-free` names exactly one function by its whole path as the report shows it,
+  optionally after its crate name, with or without generic arguments. A path that names no
+  function fails the check. `--assert-alloc-free-prefix` names every function at and below a
+  path.
+- A cold effect runs only on the way to a panic or an `Err` return. `--ignore-cold` leaves the
+  cold effects out, so an assertion checks the hot paths only. The gates of this repository do
+  not pass it: a gated function allocates on no path.
