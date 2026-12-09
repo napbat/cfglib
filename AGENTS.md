@@ -156,6 +156,11 @@ Follow the Cargo package layout:
   a type that excludes invalid input (an unsigned cost) to a panic.
 - Use `unwrap` or `expect` only for a proven invariant. Make an `expect` message state the
   invariant.
+- Do not write a tuning value inline. A limit, threshold, size, fraction or count is a named
+  `const` with a doc comment that states its unit and why it has that value; tests use the
+  constant, not a copy of its value. A value that a user or a machine may need to change,
+  such as a memory budget, a worker count or a limit that trades precision for time, is a
+  setting of the configuration, with a named, documented default.
 
 ## Re-exports of other crates
 
