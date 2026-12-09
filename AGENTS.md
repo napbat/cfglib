@@ -154,6 +154,37 @@ Follow the Cargo package layout:
 - Use `unwrap` or `expect` only for a proven invariant. Make an `expect` message state the
   invariant.
 
+## Re-exports of other crates
+
+The public API of a crate is each public signature, public field, variant, associated type and
+trait bound, and each implementation of another crate's trait that a consumer names to use it.
+An external crate is a dependency from outside this workspace: a crate of another napbat
+repository or of crates.io.
+
+- If the public API of a crate names an item of an external crate that the crate depends on,
+  re-export that crate whole, once, at the crate root: `pub use cfglib;`. Put a doc comment on
+  the re-export that names the public items that expose the crate. A consumer then names the
+  copy that the API was built against, and cannot drift to another Git revision or `[patch]` of
+  it.
+- A consumer in another workspace that uses the external crate only through that API names it
+  through the re-export (`il::cfglib::BlockId`) and does not declare the crate in its own
+  manifest. A consumer that also uses the crate for work of its own keeps its own dependency.
+  The members of one workspace share the entry of the root manifest, so they can depend on the
+  crate directly. A crate that reaches an external crate through a re-export does not re-export
+  it again.
+- Do not re-export a dependency that no public signature names.
+- Do not re-export one item of an external crate at the crate root
+  (`pub use cfglib::BlockId;`), also not through a module that re-exports it. Each item keeps
+  one path from the crate root. A module can re-export the external items that its own API
+  names.
+- A derived `Serialize`, `Deserialize` or `JsonSchema` implementation does not expose serde or
+  schemars: a consumer names those traits through its own data format.
+- List the external items of a public API with `cargo public-api -p <package> -s`
+  (cargo-public-api, on a nightly toolchain).
+
+cfglib re-exports no crate. Its public API names only `core` and `alloc` items; the `serde`
+feature only derives serde's traits.
+
 ## Tests
 
 - Add a regression test for each defect and each change of observable behavior.
