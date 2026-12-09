@@ -611,9 +611,12 @@ The default nextest run samples the three longest exhaustive sweeps. The
 `mise install` provides the toolchain, prek and nextest; `mise run ci` runs
 every check; `prek install` installs the pre-push hooks (fmt, clippy, file
 hygiene). The hooks live in `prek.toml` and run at push time only: every gate
-in `AGENTS.md` must still pass before a change is complete. CI runs those gates
-in two parallel jobs, plus a `no_std` build for `x86_64-unknown-none`.
-`AGENTS.md` also holds the workspace's naming and layout conventions.
+in `AGENTS.md` must still pass before a change is complete. The `Quality`
+workflow runs the cargo gates in two parallel jobs, plus a `no_std` build for
+`x86_64-unknown-none`. The allocation-free gates (`mise run heapguard`) need
+`cargo-heapguard` of [napbat/heapguard](https://github.com/napbat/heapguard)
+and run only locally. `AGENTS.md` also holds the workspace's naming and layout
+conventions.
 
 ## License
 
