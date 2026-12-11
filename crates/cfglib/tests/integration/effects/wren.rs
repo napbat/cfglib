@@ -4,8 +4,8 @@ use cfglib::ir::rtl::{
     Action, BitSlice, Bits, Control, Dialect, InstructionBuilder, Place, SpanAction, WriteTarget,
 };
 use cfglib::{
-    AccessMode, AccessShape, CaptureBuilder, Captured, CapturedValue, DialectEffects, Effect,
-    MemoryAccessKind, MemoryAtomicity, RtlEffect, SelectShape, StateTouch,
+    AccessMode, AccessShape, Addressing, CaptureBuilder, Captured, CapturedValue, DialectEffects,
+    Effect, MemoryAccessKind, MemoryAtomicity, RtlEffect, SelectShape, StateTouch,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -77,6 +77,12 @@ pub enum Eff {
     Fence,
     /// An intrinsic that can change anything.
     Opaque,
+    /// A gather: `args[0]` holds one `Data` address per 32 bits, and the
+    /// intrinsic reads an unstated number of bytes at each.
+    Gather,
+    /// A sample through the resource `args[0]`: it reads `Data` at an
+    /// unstated address and can change anything.
+    Sample,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -129,9 +135,29 @@ fn shape(
     AccessShape {
         mode: AccessMode { kind, atomicity },
         space,
-        bytes: u32::from(bytes.width() / 8),
+        bytes: Some(u32::from(bytes.width() / 8)),
         address,
+        addressing: Addressing::ADDRESS,
         guard,
+    }
+}
+
+/// The width of an address of [`Space::Data`] in bits.
+const DATA_ADDRESS_BITS: u16 = 32;
+
+/// A read of `Data` of an unstated size through the operand 0, named as
+/// `addressing` says.
+fn unsized_read(addressing: Addressing) -> AccessShape<Space> {
+    AccessShape {
+        mode: AccessMode {
+            kind: MemoryAccessKind::Read,
+            atomicity: MemoryAtomicity::NonAtomic,
+        },
+        space: Space::Data,
+        bytes: None,
+        address: 0,
+        addressing,
+        guard: None,
     }
 }
 
@@ -152,13 +178,17 @@ impl DialectEffects<Wren> for WrenEffects {
             Eff::LoadIf => shape(Read, NonAtomic, Space::Data, results[0], 1, Some(0)),
             Eff::StoreIf => shape(Write, NonAtomic, Space::Data, args[1], 0, Some(2)),
             Eff::AtomicAdd => shape(ReadModifyWrite, Atomic, Space::Data, args[1], 0, None),
+            Eff::Gather => unsized_read(Addressing::Operand {
+                lanes: args[0].width() / DATA_ADDRESS_BITS,
+            }),
+            Eff::Sample => unsized_read(Addressing::Resource),
             Eff::InstructionCheck | Eff::Fence | Eff::Opaque => return None,
         })
     }
 
     fn intrinsic_state(&self, operation: &Eff) -> StateTouch {
         match operation {
-            Eff::Opaque => StateTouch::Unrestricted,
+            Eff::Opaque | Eff::Sample => StateTouch::Unrestricted,
             _ => StateTouch::Preserved,
         }
     }

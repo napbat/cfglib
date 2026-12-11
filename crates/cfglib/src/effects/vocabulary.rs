@@ -90,8 +90,9 @@ pub struct Access<L> {
     pub mode: AccessMode,
     /// The accessed location.
     pub location: L,
-    /// The number of accessed bytes.
-    pub bytes: u32,
+    /// The number of accessed bytes, or `None` when the code does not state
+    /// it, such as an intrinsic that reads a size from its operands.
+    pub bytes: Option<u32>,
     /// The one-bit guard of a conditional access. The access happens only
     /// when the guard is one. `None` is an unconditional access.
     pub guard: Option<ExprId>,
@@ -105,8 +106,35 @@ pub struct Access<L> {
 pub struct MemoryAddress<P> {
     /// The address space.
     pub space: P,
-    /// The address, as an expression of [`Effect::exprs`].
+    /// The operand that names the location, as an expression of
+    /// [`Effect::exprs`]: the address, or what [`addressing`](Self::addressing)
+    /// says it is.
     pub address: ExprId,
+    /// How [`address`](Self::address) names the accessed memory.
+    pub addressing: Addressing,
+}
+
+/// How the operand of a memory access names the memory that it touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Addressing {
+    /// The operand holds `lanes` addresses of the space, lane 0 in its low
+    /// bits, each as wide as an address. With one lane the operand is the
+    /// address. With more, the access may touch the memory at each lane
+    /// address; which lanes it touches is not stated, so the access states
+    /// no guard for a lane.
+    Operand {
+        /// The number of addresses in the operand, at least one.
+        lanes: u16,
+    },
+    /// The operand is a resource, such as a descriptor, through which the
+    /// access reaches memory of the space at an address that the code does
+    /// not state. The bits of the operand are not an address.
+    Resource,
+}
+
+impl Addressing {
+    /// The operand is one address: an ordinary access.
+    pub const ADDRESS: Self = Self::Operand { lanes: 1 };
 }
 
 /// One outcome that code can raise.

@@ -6,7 +6,7 @@ use core::hash::Hash;
 use crate::ir::rtl::{Bits, Dialect};
 use crate::memory::AccessMode;
 
-use super::vocabulary::StateTouch;
+use super::vocabulary::{Addressing, StateTouch};
 
 /// The memory access that one effect operation makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,10 +16,15 @@ pub struct AccessShape<P> {
     pub mode: AccessMode,
     /// The address space.
     pub space: P,
-    /// The number of accessed bytes.
-    pub bytes: u32,
-    /// The position of the address among the operands.
+    /// The number of accessed bytes, or `None` when the operation does not
+    /// state it.
+    pub bytes: Option<u32>,
+    /// The position among the operands of the operand that names the
+    /// memory: the address, or what [`addressing`](Self::addressing) says
+    /// it is.
     pub address: usize,
+    /// How the operand at [`address`](Self::address) names the memory.
+    pub addressing: Addressing,
     /// The position of the one-bit guard among the operands of a conditional
     /// access, or `None` for an unconditional access.
     pub guard: Option<usize>,
@@ -56,7 +61,8 @@ pub trait DialectEffects<D: Dialect> {
     type Space: Copy + Eq + Hash + Debug;
 
     /// Returns the memory access of `operation`, or `None` for an intrinsic
-    /// that accesses no memory.
+    /// that accesses no memory. An intrinsic that declares an access has one,
+    /// besides the state that [`intrinsic_state`](Self::intrinsic_state) gives.
     ///
     /// `args` holds the widths of the operands and `results` the widths of
     /// the results, so a load can take its size from its result and a store
@@ -69,8 +75,9 @@ pub trait DialectEffects<D: Dialect> {
         results: &[Bits],
     ) -> Option<AccessShape<Self::Space>>;
 
-    /// Returns the machine state that the intrinsic `operation` can change
-    /// and that no operand or result shows.
+    /// Returns the machine state that `operation` can change besides its
+    /// memory access, and that no operand or result shows. A plain load or
+    /// store changes none: [`StateTouch::Preserved`].
     ///
     /// The default is [`StateTouch::Unrestricted`], which is always sound.
     fn intrinsic_state(&self, operation: &D::EffectOp) -> StateTouch {

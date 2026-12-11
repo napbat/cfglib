@@ -222,14 +222,14 @@ impl<'a, D: Dialect, C: DialectEffects<D>, V: DenseId> Run<'a, '_, D, C, V> {
                         location: MemoryAddress {
                             space: shape.space,
                             address,
+                            addressing: shape.addressing,
                         },
                         bytes: shape.bytes,
                         guard,
                     });
-                } else {
-                    let touch = self.dialect.intrinsic_state(operation);
-                    self.effect.intrinsic_state = self.effect.intrinsic_state.join(touch);
                 }
+                let touch = self.dialect.intrinsic_state(operation);
+                self.effect.intrinsic_state = self.effect.intrinsic_state.join(touch);
                 let effect = self.defs.last_effect();
                 for &outcome in outcomes {
                     self.effect.raises.push(Raised {
