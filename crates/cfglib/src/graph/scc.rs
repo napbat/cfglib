@@ -135,11 +135,64 @@ pub enum SccNumbering {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SccDecomposition<N = BlockId> {
     nodes: Vec<N>,
-    /// `offsets[i]..offsets[i + 1]` is component `i` within `nodes`.
+    /// Empty when there are no components; otherwise `component_count + 1`
+    /// ascending bounds where `offsets[i]..offsets[i + 1]` is component `i`
+    /// within `nodes`.
     offsets: Vec<u32>,
     /// Each slot's component, [`NO_INDEX`] while no component has claimed it
     /// and for good when the slot holds no node.
     component_of: Vec<u32>,
+}
+
+/// An empty decomposition over an empty node space, which allocates nothing.
+impl<N> Default for SccDecomposition<N> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            offsets: Vec::new(),
+            component_of: Vec::new(),
+        }
+    }
+}
+
+/// Working buffers for [`SccDecomposition::compute_in`] and
+/// [`SccDecomposition::recompute_in`], owned by the caller.
+///
+/// A pass that decomposes many small graphs — one per block, loop, or
+/// procedure — pays mostly for allocating the traversal stacks and mark
+/// tables on every call. Hand one scratch to every call of the pass: its
+/// buffers grow to the largest graph encountered and are then reused by every
+/// later call without reallocating.
+///
+/// Nodes are stored as dense indices rather than a node-id type, so the
+/// scratch carries no generic parameter: one instance serves a
+/// [`Cfg`](crate::Cfg), a [`Graph`], and any consumer-defined [`GraphView`]
+/// in any order, under either [`SccNumbering`]. It starts empty ([`Default`])
+/// and retains its high-water capacity across calls.
+///
+/// # Examples
+///
+/// ```
+/// use cfglib::{Graph, SccDecomposition, SccNumbering, SccScratch};
+///
+/// let mut graph = Graph::<&str, ()>::new();
+/// let a = graph.add_node("a");
+/// let b = graph.add_node("b");
+/// graph.add_edge(a, b, ());
+/// graph.add_edge(b, a, ());
+///
+/// let mut scratch = SccScratch::default();
+/// let leaves = SccDecomposition::compute_in(&mut scratch, &graph, SccNumbering::LeavesFirst);
+/// assert_eq!(leaves, SccDecomposition::compute(&graph, SccNumbering::LeavesFirst));
+/// let sources = SccDecomposition::compute_in(&mut scratch, &graph, SccNumbering::SourcesFirst);
+/// assert_eq!(sources, SccDecomposition::compute(&graph, SccNumbering::SourcesFirst));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct SccScratch {
+    /// Working stacks for [`SccNumbering::LeavesFirst`] (Tarjan).
+    tarjan: tarjan::TarjanScratch,
+    /// Working marks and stacks for [`SccNumbering::SourcesFirst`] (Kosaraju).
+    kosaraju: kosaraju::KosarajuScratch,
 }
 
 impl<N: DenseId> SccDecomposition<N> {
@@ -187,26 +240,78 @@ impl<N: DenseId> SccDecomposition<N> {
     where
         G: GraphView<NodeId = N>,
     {
+        Self::compute_in(&mut SccScratch::default(), graph, numbering)
+    }
+
+    /// [`compute`](Self::compute) over caller-owned buffers, which grow to fit
+    /// `graph` and are reused by every later call.
+    ///
+    /// # Panics
+    ///
+    /// Panics when [`node_bound`](GraphView::node_bound) exceeds the range of
+    /// a dense `u32` table.
+    #[must_use]
+    pub fn compute_in<G>(scratch: &mut SccScratch, graph: &G, numbering: SccNumbering) -> Self
+    where
+        G: GraphView<NodeId = N>,
+    {
+        let mut result = Self::default();
+        result.recompute_in(scratch, graph, numbering);
+        result
+    }
+
+    /// Replace this decomposition with the components of `graph`, numbered as
+    /// `numbering` says, reusing both `scratch` and this decomposition's own
+    /// output buffers.
+    ///
+    /// A loop that decomposes many small graphs one after another can keep
+    /// one [`SccScratch`] and one `SccDecomposition` and call `recompute_in`
+    /// on each graph; once both have grown to the largest graph seen, later
+    /// calls allocate nothing.
+    ///
+    /// # Panics
+    ///
+    /// Panics when [`node_bound`](GraphView::node_bound) exceeds the range of
+    /// a dense `u32` table.
+    pub fn recompute_in<G>(&mut self, scratch: &mut SccScratch, graph: &G, numbering: SccNumbering)
+    where
+        G: GraphView<NodeId = N>,
+    {
         match numbering {
-            SccNumbering::LeavesFirst => tarjan::leaves_first(graph),
-            SccNumbering::SourcesFirst => kosaraju::sources_first(graph),
+            SccNumbering::LeavesFirst => {
+                tarjan::leaves_first_into(&mut scratch.tarjan, graph, self);
+            }
+            SccNumbering::SourcesFirst => {
+                kosaraju::sources_first_into(&mut scratch.kosaraju, graph, self);
+            }
         }
     }
 
-    /// An empty decomposition with room for `node_bound` nodes, the most any
-    /// graph that size can hold; no slot has a component until a node is
-    /// placed.
-    fn with_node_bound(node_bound: usize) -> Self {
+    /// Clear the tables and size them for `node_bound` slots, returning `false`
+    /// when `node_bound` is zero and no walk is needed.
+    fn reset(&mut self, node_bound: usize, fill: u32) -> bool {
         check_bound(
             node_bound,
             "node bound of a strongly connected component decomposition",
         );
-        let mut offsets = Vec::with_capacity(node_bound + 1);
-        offsets.push(0);
-        Self {
-            nodes: Vec::with_capacity(node_bound),
-            offsets,
-            component_of: vec![NO_INDEX; node_bound],
+        self.nodes.clear();
+        self.offsets.clear();
+        self.component_of.clear();
+        if node_bound == 0 {
+            return false;
+        }
+        self.nodes.reserve(node_bound);
+        self.offsets.reserve(node_bound + 1);
+        self.offsets.push(0);
+        self.component_of.resize(node_bound, fill);
+        true
+    }
+
+    /// Leave `offsets` empty when no live node entered a component, matching
+    /// [`Default`].
+    fn finish(&mut self) {
+        if self.nodes.is_empty() {
+            self.offsets.clear();
         }
     }
 
@@ -270,7 +375,7 @@ impl<N: DenseId> SccDecomposition<N> {
     /// Return the number of components.
     #[must_use]
     pub fn component_count(&self) -> usize {
-        self.offsets.len() - 1
+        self.offsets.len().saturating_sub(1)
     }
 
     /// Return whether the decomposition contains no components.

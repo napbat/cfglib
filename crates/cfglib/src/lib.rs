@@ -322,7 +322,8 @@ pub use graph::program_structure::{
 pub use graph::reach_index::{ReachIndex, ReachIndexConfig, ReachScratch};
 pub use graph::relax::min_label_relaxation;
 pub use graph::scc::{
-    IncrementalScc, Scc, SccChange, SccDecomposition, SccNumbering, StrongCutScratch, StrongCuts,
+    IncrementalScc, Scc, SccChange, SccDecomposition, SccNumbering, SccScratch, StrongCutScratch,
+    StrongCuts,
 };
 pub use graph::scope::{
     Scope, ScopeCursor, ScopeCursorPolicy, ScopeCursorQuery, ScopeDatum, ScopeDatumId, ScopeEdgeId,

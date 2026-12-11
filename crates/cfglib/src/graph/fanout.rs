@@ -515,6 +515,56 @@ impl<V, K: DenseId> DenseFanout<V, K> {
 }
 
 impl<V: Copy, K: DenseId> DenseFanout<V, K> {
+    /// Builds the table over the `0..bound` key space by listing `pairs` twice:
+    /// once to count each key's run and once to place its values.
+    ///
+    /// Unlike [`from_pairs`](Self::from_pairs), this does not collect the pairs
+    /// into a temporary buffer or stage values through `Option<V>`: it allocates
+    /// only the table's offset and value columns. Each key's run keeps the
+    /// order its pairs arrived in.
+    ///
+    /// `pairs` must yield the same keys with the same counts on both calls.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cfglib::DenseFanout;
+    ///
+    /// let edges = [(2_usize, "c"), (0, "a"), (2, "b")];
+    /// let rows = DenseFanout::from_two_pass(3, || edges.iter().copied());
+    ///
+    /// assert_eq!(rows, DenseFanout::from_pairs(3, edges));
+    /// assert_eq!(rows.get(0), ["a"]);
+    /// assert!(rows.get(1).is_empty());
+    /// assert_eq!(rows.get(2), ["c", "b"]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when a key is not below `bound`, when the pairs number more than
+    /// `u32::MAX`, or when the second pass disagrees with the first.
+    #[must_use]
+    pub fn from_two_pass<I: IntoIterator<Item = (K, V)>>(
+        bound: usize,
+        mut pairs: impl FnMut() -> I,
+    ) -> Self {
+        if bound == 0 {
+            assert!(
+                pairs().into_iter().next().is_none(),
+                "dense fan-out key is outside the empty key space"
+            );
+            return Self::default();
+        }
+        let mut offsets = Vec::new();
+        let mut values = Vec::new();
+        Self::group_into(bound, pairs, &mut offsets, &mut values);
+        Self {
+            offsets: offsets.into_boxed_slice(),
+            values: values.into_boxed_slice(),
+            key: PhantomData,
+        }
+    }
+
     /// Groups `pairs` by key into the caller's columns: the counting sort of
     /// [`from_pairs`](Self::from_pairs) for pairs that can be listed twice,
     /// without collecting them.
@@ -530,32 +580,57 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
     ///
     /// # Panics
     ///
-    /// Panics when a key is not below `bound`, or when the pairs number more
-    /// than `u32::MAX`.
+    /// Panics when a key is not below `bound`, when the pairs number more than
+    /// `u32::MAX`, or when the second pass disagrees with the first.
     pub(crate) fn group_into<I: IntoIterator<Item = (K, V)>>(
         bound: usize,
-        pairs: impl Fn() -> I,
+        mut pairs: impl FnMut() -> I,
         offsets: &mut Vec<u32>,
         values: &mut Vec<V>,
     ) {
         count_runs(bound, pairs().into_iter().map(|(key, _)| key), offsets);
+        let total = offsets[bound + 1] as usize;
         values.clear();
         // The first pair also fills the column, since every slot is written
         // once.
+        let mut placed = 0_usize;
         let mut placing = pairs().into_iter();
         if let Some((key, value)) = placing.next() {
-            values.resize(offsets[bound + 1] as usize, value);
+            assert!(
+                total > 0,
+                "dense fan-out second pass yielded more pairs than the first"
+            );
+            values.resize(total, value);
             let mut place = |key: K, value: V| {
-                let cursor = &mut offsets[key.index() + 1];
-                values[*cursor as usize] = value;
+                let index = key.index();
+                if index >= bound {
+                    key_outside(bound);
+                }
+                let cursor = &mut offsets[index + 1];
+                let slot = *cursor as usize;
+                assert!(
+                    slot < total,
+                    "dense fan-out second pass yielded more pairs than the first"
+                );
+                values[slot] = value;
                 *cursor += 1;
+                placed += 1;
             };
             place(key, value);
             for (key, value) in placing {
                 place(key, value);
             }
         }
+        assert_eq!(
+            placed, total,
+            "dense fan-out second pass yielded {placed} pairs but the first counted {total}"
+        );
         offsets.truncate(bound + 1);
+        assert!(
+            offsets[bound] as usize == total
+                && offsets.windows(2).all(|window| window[0] <= window[1]),
+            "dense fan-out second pass disagreed with the first pass"
+        );
     }
 }
 
@@ -646,6 +721,12 @@ impl<K, V> SortedMap<K, V> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Every entry in ascending key order, as a slice.
+    #[must_use]
+    pub fn entries(&self) -> &[(K, V)] {
+        &self.entries
     }
 
     /// Every key with its value, ascending by key.

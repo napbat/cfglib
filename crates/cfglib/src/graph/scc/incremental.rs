@@ -395,7 +395,11 @@ impl<N: DenseId> IncrementalScc<N> {
     #[must_use]
     pub fn decomposition(&self) -> SccDecomposition<N> {
         let nodes = self.order.nodes.clone();
-        let mut offsets = vec![0];
+        let mut offsets = if nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
         let mut component_of = vec![NO_INDEX; self.order.component_of.len()];
         for (position, &node) in nodes.iter().enumerate() {
             // A run starts at its smallest node, whose index is the id.

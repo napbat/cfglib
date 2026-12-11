@@ -44,6 +44,21 @@ impl DenseBits {
         }
     }
 
+    /// Creates the full set containing every index in `0..len`.
+    ///
+    /// Trailing bits above `len` in the last word stay zero, so
+    /// [`count_ones`](Self::count_ones), [`ones`](Self::ones),
+    /// [`any`](Self::any), and equality stay exact.
+    #[must_use]
+    pub fn all(len: usize) -> Self {
+        let mut words = vec![u64::MAX; len.div_ceil(64)];
+        let remainder = len % 64;
+        if remainder != 0 {
+            words[len / 64] = (1_u64 << remainder) - 1;
+        }
+        Self { words, len }
+    }
+
     /// The universe size the set was created with.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -120,6 +135,30 @@ impl DenseBits {
         changed
     }
 
+    /// Intersects `other` into this set in place, returning whether any index
+    /// was removed.
+    ///
+    /// This is the meet of a top-down dataflow lattice: start from
+    /// [`all`](Self::all) and narrow with `intersect_with`, reporting
+    /// convergence directly from the return value.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the universes differ.
+    pub fn intersect_with(&mut self, other: &Self) -> bool {
+        assert_eq!(
+            self.len, other.len,
+            "intersected sets must share one universe"
+        );
+        let mut changed = false;
+        for (word, &other_word) in self.words.iter_mut().zip(&other.words) {
+            let narrowed = *word & other_word;
+            changed |= narrowed != *word;
+            *word = narrowed;
+        }
+        changed
+    }
+
     /// Removes every index, keeping the universe and the buffer.
     ///
     /// This is a fill of the word array, so it costs O(universe / 64) and no
@@ -151,6 +190,12 @@ impl DenseBits {
     #[must_use]
     pub fn words(&self) -> &[u64] {
         &self.words
+    }
+
+    /// Whether the set contains at least one index.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.words.iter().any(|&word| word != 0)
     }
 
     /// The number of indices in the set.
@@ -384,5 +429,72 @@ mod tests {
     #[should_panic(expected = "unioned sets must share one universe")]
     fn unioning_different_universes_panics() {
         let _ = DenseBits::new(70).union_with(&DenseBits::new(71));
+    }
+
+    #[test]
+    fn all_sets_exactly_the_universe_without_trailing_bits() {
+        for len in [0_usize, 1, 63, 64, 65, 128] {
+            let full = DenseBits::all(len);
+            assert_eq!(full.len(), len, "len {len}");
+            assert_eq!(full.count_ones(), len, "len {len}");
+            assert_eq!(full.any(), len > 0, "len {len}");
+            assert_eq!(
+                full.ones().collect::<Vec<_>>(),
+                (0..len).collect::<Vec<_>>(),
+                "len {len}"
+            );
+            let remainder = len % 64;
+            if remainder != 0 {
+                assert_eq!(full.words()[len / 64] >> remainder, 0, "len {len}");
+            }
+            let mut built = DenseBits::new(len);
+            for index in 0..len {
+                built.insert(index);
+            }
+            assert_eq!(full, built, "len {len}");
+        }
+    }
+
+    #[test]
+    fn any_tracks_whether_any_bit_is_set() {
+        for len in [0_usize, 1, 63, 64, 65, 128] {
+            let mut bits = DenseBits::new(len);
+            assert!(!bits.any(), "len {len}");
+            if len > 0 {
+                bits.insert(len - 1);
+                assert!(bits.any(), "len {len}");
+                bits.remove(len - 1);
+                assert!(!bits.any(), "len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn intersect_with_narrows_in_place_and_reports_change() {
+        for len in [0_usize, 1, 63, 64, 65, 128] {
+            let mut full = DenseBits::all(len);
+            assert!(!full.intersect_with(&DenseBits::all(len)), "len {len}");
+
+            let mut subset = DenseBits::new(len);
+            for index in (0..len).step_by(3) {
+                subset.insert(index);
+            }
+            let expected_change = len > 1;
+            assert_eq!(full.intersect_with(&subset), expected_change, "len {len}");
+            assert!(!full.intersect_with(&subset), "len {len}: idempotent");
+            assert_eq!(full, subset, "len {len}");
+            assert_eq!(full.any(), subset.any(), "len {len}");
+
+            let empty = DenseBits::new(len);
+            assert_eq!(full.intersect_with(&empty), len > 0, "len {len}");
+            assert!(!full.any(), "len {len}");
+            assert_eq!(full, empty, "len {len}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "intersected sets must share one universe")]
+    fn intersecting_in_place_with_different_universes_panics() {
+        let _ = DenseBits::all(64).intersect_with(&DenseBits::all(65));
     }
 }
