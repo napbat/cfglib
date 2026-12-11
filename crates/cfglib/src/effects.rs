@@ -47,5 +47,5 @@ pub use exprs::{Expr, ExprId, Exprs, Opaque};
 pub use summarizer::RtlEffect;
 pub use tree::{StatementTree, TreeItem, TreeNode, TreeNodeId, TreeSpan, TreeSpanValue};
 pub use vocabulary::{
-    Access, Effect, MemoryAddress, RaiseOrigin, Raised, StateTouch, Write, WriteKind,
+    Access, Addressing, Effect, MemoryAddress, RaiseOrigin, Raised, StateTouch, Write, WriteKind,
 };

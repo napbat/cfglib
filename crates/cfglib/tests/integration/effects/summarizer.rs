@@ -5,7 +5,7 @@ use cfglib::ir::rtl::{
     Statement, ValueRange, WriteTarget,
 };
 use cfglib::{
-    Access, AccessMode, CaptureBuilder, CapturedValue, Effect, Expr, ExprId, Exprs,
+    Access, AccessMode, Addressing, CaptureBuilder, CapturedValue, Effect, Expr, ExprId, Exprs,
     MemoryAccessKind, MemoryAddress, MemoryAtomicity, Opaque, RaiseOrigin, Raised, StateTouch,
     Write, WriteKind,
 };
@@ -287,8 +287,12 @@ fn guarded_loads_and_stores_keep_their_guards_and_shapes() {
     ));
     let access = |kind, atomicity, space, address, bytes, guard| Access {
         mode: AccessMode { kind, atomicity },
-        location: MemoryAddress { space, address },
-        bytes,
+        location: MemoryAddress {
+            space,
+            address,
+            addressing: Addressing::ADDRESS,
+        },
+        bytes: Some(bytes),
         guard,
     };
     assert_eq!(
@@ -499,6 +503,47 @@ fn intrinsics_report_the_state_they_can_change() {
             origin: RaiseOrigin::Environment { effect: 1 },
         }]
     );
+}
+
+/// An intrinsic that declares an access keeps the state that it can change:
+/// a gather of lane addresses and a sample through a resource are reads of
+/// an unstated size, and the sample still changes anything.
+#[test]
+fn an_intrinsic_access_keeps_its_addressing_and_its_state() {
+    let read = |address, addressing| Access {
+        mode: AccessMode {
+            kind: MemoryAccessKind::Read,
+            atomicity: MemoryAtomicity::NonAtomic,
+        },
+        location: MemoryAddress {
+            space: Space::Data,
+            address,
+            addressing,
+        },
+        bytes: None,
+        guard: None,
+    };
+    let gather = effect_of(|b| {
+        let lanes = b.read(Selection::Direct(whole(Reg::Bank)));
+        b.effect(&Eff::Gather, &[lanes], &[bits(64)], &[]);
+        Control::Advance
+    });
+    let lanes = gather.memory[0].location.address;
+    assert_eq!(gather.exprs.get(lanes), Expr::Read(whole(Reg::Bank)));
+    assert_eq!(
+        gather.memory,
+        [read(lanes, Addressing::Operand { lanes: 2 })]
+    );
+    assert_eq!(gather.intrinsic_state, StateTouch::Preserved);
+
+    let sample = effect_of(|b| {
+        let resource = b.read(Selection::Direct(whole(Reg::A)));
+        b.effect(&Eff::Sample, &[resource], &[bits(32)], &[]);
+        Control::Advance
+    });
+    let resource = sample.memory[0].location.address;
+    assert_eq!(sample.memory, [read(resource, Addressing::Resource)]);
+    assert_eq!(sample.intrinsic_state, StateTouch::Unrestricted);
 }
 
 /// Whether expression `id` depends on a result of the effect at `position`.

@@ -258,9 +258,10 @@ pub use dataflow::stream::{stream_edge_problem, stream_node_problem};
 pub use display::{DisplayInstr, IndentedWriter, render};
 pub use edge::{Edge, EdgeId, EdgeKind, EdgeTag, KindedEdge, Probability};
 pub use effects::{
-    Access, AccessShape, CaptureBuilder, Captured, CapturedValue, DialectEffects, Effect, Expr,
-    ExprId, Exprs, MemoryAddress, Opaque, RaiseOrigin, Raised, RtlEffect, SelectShape, StateTouch,
-    StatementTree, TreeItem, TreeNode, TreeNodeId, TreeSpan, TreeSpanValue, Write, WriteKind,
+    Access, AccessShape, Addressing, CaptureBuilder, Captured, CapturedValue, DialectEffects,
+    Effect, Expr, ExprId, Exprs, MemoryAddress, Opaque, RaiseOrigin, Raised, RtlEffect,
+    SelectShape, StateTouch, StatementTree, TreeItem, TreeNode, TreeNodeId, TreeSpan,
+    TreeSpanValue, Write, WriteKind,
 };
 pub use exception::{ExceptionDisposition, ExceptionFlow, ExceptionPhase};
 pub use flow::{
