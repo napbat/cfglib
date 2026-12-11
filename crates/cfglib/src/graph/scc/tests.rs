@@ -427,7 +427,10 @@ fn classic_tarjan(graph: &Graph<(), ()>) -> SccDecomposition<NodeId> {
     let mut on_stack = vec![false; node_count];
     let mut indices = vec![usize::MAX; node_count];
     let mut lowlinks = vec![0_usize; node_count];
-    let mut result = SccDecomposition::with_node_bound(node_count);
+    let mut result = SccDecomposition::default();
+    if !result.reset(node_count, NO_INDEX) {
+        return result;
+    }
     let mut calls: Vec<(NodeId, Vec<NodeId>, usize)> = Vec::new();
     for start in graph.node_ids() {
         if indices[start.index()] != usize::MAX {
@@ -473,6 +476,7 @@ fn classic_tarjan(graph: &Graph<(), ()>) -> SccDecomposition<NodeId> {
             }
         }
     }
+    result.finish();
     result
 }
 
@@ -577,4 +581,113 @@ fn cycle_through_is_a_shortest_cycle_inside_the_component() {
 fn cycle_through_rejects_a_removed_slot() {
     let (graph, [_, _, c, _]) = with_removed_slot();
     let _ = sources_first(&graph).cycle_through(&graph, c);
+}
+
+#[test]
+fn scratch_compute_in_and_recompute_in_match_compute_and_reuse_capacity() {
+    fn assert_scratch_traits<T: Default + core::fmt::Debug + Clone + Send + Sync + 'static>() {}
+    assert_scratch_traits::<SccScratch>();
+
+    let mut scratch = SccScratch::default();
+    let mut reused = SccDecomposition::default();
+    assert!(reused.is_empty());
+    assert_eq!(reused.component_count(), 0);
+
+    // Warm up on a larger cyclic graph, then walk through every fixture and
+    // numbering in varying sizes (large -> small -> empty -> removed slots)
+    // and verify bit-identical results and zero capacity growth afterwards.
+    let mut large = Graph::<(), ()>::new();
+    let large_nodes: Vec<NodeId> = (0..32).map(|_| large.add_node(())).collect();
+    for i in 0..32 {
+        large.add_edge(large_nodes[i], large_nodes[(i + 1) % 32], ());
+        large.add_edge(large_nodes[i], large_nodes[(i + 7) % 32], ());
+    }
+    let (removed, _) = with_removed_slot();
+
+    for numbering in [SccNumbering::LeavesFirst, SccNumbering::SourcesFirst] {
+        assert_eq!(
+            SccDecomposition::compute_in(&mut scratch, &large, numbering),
+            SccDecomposition::compute(&large, numbering),
+            "large/{numbering:?}"
+        );
+        reused.recompute_in(&mut scratch, &large, numbering);
+        assert_eq!(
+            reused,
+            SccDecomposition::compute(&large, numbering),
+            "recompute large/{numbering:?}"
+        );
+    }
+
+    let warm_tarjan = (
+        scratch.tarjan.waiting_capacity(),
+        scratch.tarjan.arena_capacity(),
+        scratch.tarjan.frames_capacity(),
+    );
+    let warm_kosaraju = (
+        scratch.kosaraju.visited_capacity(),
+        scratch.kosaraju.finish_capacity(),
+        scratch.kosaraju.stack_capacity(),
+    );
+    let warm_result = (
+        reused.nodes.capacity(),
+        reused.offsets.capacity(),
+        reused.component_of.capacity(),
+    );
+
+    for (name, graph) in fixtures()
+        .into_iter()
+        .chain(core::iter::once(("removed slot", removed)))
+        .chain(core::iter::once(("large again", large)))
+    {
+        for numbering in [SccNumbering::LeavesFirst, SccNumbering::SourcesFirst] {
+            let expected = SccDecomposition::compute(&graph, numbering);
+            let via_compute_in = SccDecomposition::compute_in(&mut scratch, &graph, numbering);
+            assert_eq!(via_compute_in, expected, "compute_in {name}/{numbering:?}");
+
+            reused.recompute_in(&mut scratch, &graph, numbering);
+            assert_eq!(reused, expected, "recompute_in {name}/{numbering:?}");
+        }
+    }
+
+    assert_eq!(
+        (
+            scratch.tarjan.waiting_capacity(),
+            scratch.tarjan.arena_capacity(),
+            scratch.tarjan.frames_capacity(),
+        ),
+        warm_tarjan,
+        "tarjan scratch grew after warm-up"
+    );
+    assert_eq!(
+        (
+            scratch.kosaraju.visited_capacity(),
+            scratch.kosaraju.finish_capacity(),
+            scratch.kosaraju.stack_capacity(),
+        ),
+        warm_kosaraju,
+        "kosaraju scratch grew after warm-up"
+    );
+    assert_eq!(
+        (
+            reused.nodes.capacity(),
+            reused.offsets.capacity(),
+            reused.component_of.capacity(),
+        ),
+        warm_result,
+        "reused decomposition buffers grew after warm-up"
+    );
+
+    // One scratch serves different node-id types (NodeId and BlockId) in turn.
+    let mut cfg = crate::Cfg::<u32>::new();
+    let entry = cfg.entry();
+    let body = cfg.new_block();
+    cfg.add_edge(entry, body, crate::EdgeKind::Fallthrough);
+    cfg.add_edge(body, entry, crate::EdgeKind::Unconditional);
+    for numbering in [SccNumbering::LeavesFirst, SccNumbering::SourcesFirst] {
+        assert_eq!(
+            SccDecomposition::compute_in(&mut scratch, &cfg, numbering),
+            SccDecomposition::compute(&cfg, numbering),
+            "cfg/{numbering:?}"
+        );
+    }
 }

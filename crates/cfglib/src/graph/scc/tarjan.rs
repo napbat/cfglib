@@ -17,30 +17,62 @@ use super::SccDecomposition;
 use crate::graph::view::{DenseId, GraphView};
 use crate::identity::{NO_INDEX, check_bound, slot, word};
 
-/// Decompose `graph` with one Tarjan walk over every node, numbering the
-/// components in the order the walk completes them: leaves first.
-pub(super) fn leaves_first<G: GraphView>(graph: &G) -> SccDecomposition<G::NodeId> {
-    let node_count = graph.node_bound();
-    let mut walk = Tarjan::with_node_bound(node_count);
-    walk.found.reserve(node_count);
-    walk.run(graph, graph.node_ids(), |_| true);
-    let Tarjan {
-        mut rindex,
-        found,
-        offsets,
-        ..
-    } = walk;
+/// Decompose `graph` into `result` with one Tarjan walk over every node,
+/// numbering the components in the order the walk completes them: leaves
+/// first.
+pub(super) fn leaves_first_into<G: GraphView>(
+    scratch: &mut TarjanScratch,
+    graph: &G,
+    result: &mut SccDecomposition<G::NodeId>,
+) {
+    if !result.reset(graph.node_bound(), 0) {
+        return;
+    }
+    run_tarjan(
+        graph,
+        graph.node_ids(),
+        |_| true,
+        &mut result.component_of,
+        &mut result.nodes,
+        &mut result.offsets,
+        scratch,
+    );
     // Component numbers count down from the node count in completion order;
     // the decomposition numbers them up from 0 in the same order. A slot the
     // walk never reached holds no node.
-    let top = word(node_count);
-    for entry in &mut rindex {
+    let top = word(result.component_of.len());
+    for entry in &mut result.component_of {
         *entry = if *entry == 0 { NO_INDEX } else { top - *entry };
     }
-    SccDecomposition {
-        nodes: found,
-        offsets,
-        component_of: rindex,
+    result.finish();
+}
+
+/// Type-erased working stacks of Tarjan's walk, holding dense node indices so
+/// one scratch serves graphs of any node-id type.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TarjanScratch {
+    /// The finished nodes that were not the root of their component, waiting
+    /// for that root to finish.
+    waiting: Vec<u32>,
+    /// Every open node's successors, appended as its frame is pushed and
+    /// truncated away as it pops.
+    arena: Vec<u32>,
+    /// The open nodes, innermost last.
+    frames: Vec<Frame>,
+}
+
+#[cfg(test)]
+impl TarjanScratch {
+    pub(super) fn waiting_capacity(&self) -> usize {
+        self.waiting.capacity()
+    }
+
+    pub(super) fn arena_capacity(&self) -> usize {
+        self.arena.capacity()
+    }
+
+    pub(super) fn frames_capacity(&self) -> usize {
+        self.frames.capacity()
     }
 }
 
@@ -65,14 +97,8 @@ pub(super) struct Tarjan<N> {
     /// Pearce's word per slot. Every word is 0 before a walk;
     /// [`clear`](Self::clear) resets only the nodes the last walk visited.
     rindex: Vec<u32>,
-    /// The finished nodes that were not the root of their component, waiting
-    /// for that root to finish.
-    waiting: Vec<N>,
-    /// Every open node's successors, appended as its frame is pushed and
-    /// truncated away as it pops.
-    arena: Vec<N>,
-    /// The open nodes, innermost last.
-    frames: Vec<Frame<N>>,
+    /// Reusable stacks for the walk.
+    scratch: TarjanScratch,
     /// The components found, each an ascending run, leaves first.
     found: Vec<N>,
     /// `offsets[i]..offsets[i + 1]` is the `i`th component within `found`.
@@ -81,8 +107,8 @@ pub(super) struct Tarjan<N> {
 
 /// An open node of the walk.
 #[derive(Debug, Clone, Copy)]
-struct Frame<N> {
-    node: N,
+struct Frame {
+    node: u32,
     /// Where the node's successors start in the arena; the pop truncates to
     /// it.
     start: usize,
@@ -108,9 +134,7 @@ impl<N: DenseId> Tarjan<N> {
         );
         Self {
             rindex: vec![0; node_bound],
-            waiting: Vec::new(),
-            arena: Vec::new(),
-            frames: Vec::new(),
+            scratch: TarjanScratch::default(),
             found: Vec::new(),
             offsets: vec![0],
         }
@@ -131,82 +155,15 @@ impl<N: DenseId> Tarjan<N> {
     ) where
         G: GraphView<NodeId = N>,
     {
-        let Self {
-            rindex,
-            waiting,
-            arena,
-            frames,
-            found,
-            offsets,
-        } = self;
-        let mut next_index = 1;
-        let mut next_component = word(rindex.len());
-        for root in roots {
-            if rindex[root.index()] != 0 || !within(root) {
-                continue;
-            }
-            rindex[root.index()] = next_index;
-            next_index += 1;
-            enter(graph, root, arena, frames);
-            while let Some(frame) = frames.last_mut() {
-                let node = frame.node;
-                if let Some(&successor) = arena.get(frame.cursor) {
-                    frame.cursor += 1;
-                    // A node seen before lowers this node's word to its own
-                    // when that is lower: a node still waiting, which this one
-                    // therefore shares a component with. A finished node's
-                    // word is above every waiting one.
-                    let seen = rindex[successor.index()];
-                    if seen == 0 {
-                        if within(successor) {
-                            rindex[successor.index()] = next_index;
-                            next_index += 1;
-                            enter(graph, successor, arena, frames);
-                        }
-                    } else if seen < rindex[node.index()] {
-                        rindex[node.index()] = seen;
-                        frame.root = false;
-                    }
-                    continue;
-                }
-
-                let Some(finished) = frames.pop() else { break };
-                arena.truncate(finished.start);
-                if finished.root {
-                    // The root has the component's lowest index. Its members
-                    // are the waiting nodes that hold an index no lower; they
-                    // come off in reverse finish order, which along a path is
-                    // visit order, so a cycle entered at its lowest id is
-                    // ascending already.
-                    let first = found.len();
-                    let root_index = rindex[node.index()];
-                    rindex[node.index()] = next_component;
-                    found.push(node);
-                    while let Some(&member) = waiting.last() {
-                        if rindex[member.index()] < root_index {
-                            break;
-                        }
-                        waiting.pop();
-                        rindex[member.index()] = next_component;
-                        found.push(member);
-                    }
-                    next_index -= word(found.len() - first);
-                    next_component -= 1;
-                    found[first..].sort_unstable();
-                    offsets.push(word(found.len()));
-                } else {
-                    waiting.push(node);
-                }
-                // The parent shares a component with whatever this node's
-                // subtree reached that is still waiting.
-                if let Some(parent) = frames.last_mut()
-                    && rindex[node.index()] < rindex[parent.node.index()]
-                {
-                    rindex[parent.node.index()] = rindex[node.index()];
-                    parent.root = false;
-                }
-            }
-        }
+        run_tarjan(
+            graph,
+            roots,
+            within,
+            &mut self.rindex,
+            &mut self.found,
+            &mut self.offsets,
+            &mut self.scratch,
+        );
     }
 
     /// Whether the last walk put `node` into a component.
@@ -236,18 +193,113 @@ impl<N: DenseId> Tarjan<N> {
     }
 }
 
+/// Run Pearce's single-array Tarjan walk from `roots` over nodes admitted by
+/// `within`, appending each completed component to `found` and `offsets`.
+fn run_tarjan<G: GraphView>(
+    graph: &G,
+    roots: impl IntoIterator<Item = G::NodeId>,
+    within: impl Fn(G::NodeId) -> bool,
+    rindex: &mut [u32],
+    found: &mut Vec<G::NodeId>,
+    offsets: &mut Vec<u32>,
+    scratch: &mut TarjanScratch,
+) {
+    let TarjanScratch {
+        waiting,
+        arena,
+        frames,
+    } = scratch;
+    waiting.clear();
+    arena.clear();
+    frames.clear();
+    let mut next_index = 1_u32;
+    let mut next_component = word(rindex.len());
+    for root in roots {
+        let root_slot = root.index();
+        if rindex[root_slot] != 0 || !within(root) {
+            continue;
+        }
+        rindex[root_slot] = next_index;
+        next_index += 1;
+        enter(graph, root, arena, frames);
+        while let Some(frame) = frames.last_mut() {
+            let node = frame.node;
+            let node_slot = slot(node);
+            if let Some(&successor) = arena.get(frame.cursor) {
+                frame.cursor += 1;
+                // A node seen before lowers this node's word to its own
+                // when that is lower: a node still waiting, which this one
+                // therefore shares a component with. A finished node's
+                // word is above every waiting one.
+                let successor_slot = slot(successor);
+                let seen = rindex[successor_slot];
+                if seen == 0 {
+                    let successor_id = G::NodeId::from_index(successor_slot);
+                    if within(successor_id) {
+                        rindex[successor_slot] = next_index;
+                        next_index += 1;
+                        enter(graph, successor_id, arena, frames);
+                    }
+                } else if seen < rindex[node_slot] {
+                    rindex[node_slot] = seen;
+                    frame.root = false;
+                }
+                continue;
+            }
+
+            let Some(finished) = frames.pop() else { break };
+            arena.truncate(finished.start);
+            if finished.root {
+                // The root has the component's lowest index. Its members
+                // are the waiting nodes that hold an index no lower; they
+                // come off in reverse finish order, which along a path is
+                // visit order, so a cycle entered at its lowest id is
+                // ascending already.
+                let first = found.len();
+                let root_index = rindex[node_slot];
+                rindex[node_slot] = next_component;
+                found.push(G::NodeId::from_index(node_slot));
+                while let Some(&member) = waiting.last() {
+                    let member_slot = slot(member);
+                    if rindex[member_slot] < root_index {
+                        break;
+                    }
+                    waiting.pop();
+                    rindex[member_slot] = next_component;
+                    found.push(G::NodeId::from_index(member_slot));
+                }
+                next_index -= word(found.len() - first);
+                next_component -= 1;
+                if found.len() - first > 1 {
+                    found[first..].sort_unstable();
+                }
+                offsets.push(word(found.len()));
+            } else {
+                waiting.push(node);
+            }
+            // The parent shares a component with whatever this node's
+            // subtree reached that is still waiting.
+            if let Some(parent) = frames.last_mut()
+                && rindex[node_slot] < rindex[slot(parent.node)]
+            {
+                rindex[slot(parent.node)] = rindex[node_slot];
+                parent.root = false;
+            }
+        }
+    }
+}
+
 /// Open `node`: push its frame, with its successors on the arena's tail.
 #[inline]
-fn enter<G: GraphView>(
-    graph: &G,
-    node: G::NodeId,
-    arena: &mut Vec<G::NodeId>,
-    frames: &mut Vec<Frame<G::NodeId>>,
-) {
+fn enter<G: GraphView>(graph: &G, node: G::NodeId, arena: &mut Vec<u32>, frames: &mut Vec<Frame>) {
     let start = arena.len();
-    arena.extend(graph.successors(node));
+    arena.extend(
+        graph
+            .successors(node)
+            .map(|successor| word(successor.index())),
+    );
     frames.push(Frame {
-        node,
+        node: word(node.index()),
         start,
         cursor: start,
         root: true,

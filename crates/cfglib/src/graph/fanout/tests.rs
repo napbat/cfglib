@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::graph::store::NodeId;
 
-use super::{DenseFanout, Fanout};
+use super::{DenseFanout, Fanout, SortedMap};
 
 #[test]
 fn a_group_without_values_contributes_no_key() {
@@ -66,4 +66,74 @@ fn groups_need_not_arrive_from_an_iterator_that_knows_its_length() {
     assert_eq!(references.bound(), 2);
     assert_eq!(references.get(NodeId::from_index(0)), [0]);
     assert_eq!(references.get(NodeId::from_index(1)), [2]);
+}
+
+#[test]
+fn dense_fanout_from_two_pass_matches_from_pairs() {
+    type Case<'a> = (&'a str, usize, &'a [(usize, u32)]);
+    let cases: &[Case<'_>] = &[
+        ("empty space", 0, &[]),
+        ("empty runs", 4, &[]),
+        ("single entry", 1, &[(0, 9)]),
+        (
+            "preserving arrival order",
+            4,
+            &[(2, 30), (0, 10), (2, 20), (3, 40), (2, 10)],
+        ),
+    ];
+    for &(name, bound, pairs) in cases {
+        let two_pass = DenseFanout::from_two_pass(bound, || pairs.iter().copied());
+        let one_pass = DenseFanout::from_pairs(bound, pairs.iter().copied());
+        assert_eq!(two_pass, one_pass, "{name}");
+    }
+    assert_eq!(
+        DenseFanout::<u32>::from_two_pass(0, core::iter::empty::<(usize, u32)>),
+        DenseFanout::default()
+    );
+
+    let tagged_pairs = [
+        (NodeId::from_index(2), 7_u32),
+        (NodeId::from_index(0), 5),
+        (NodeId::from_index(2), 9),
+    ];
+    let tagged = DenseFanout::from_two_pass(3, || tagged_pairs.iter().copied());
+    assert_eq!(tagged, DenseFanout::from_pairs(3, tagged_pairs));
+}
+
+#[test]
+#[should_panic(expected = "outside the empty key space")]
+fn dense_fanout_from_two_pass_rejects_pair_in_empty_space() {
+    let _ = DenseFanout::from_two_pass(0, || [(0_usize, 1_u32)]);
+}
+
+#[test]
+#[should_panic(expected = "outside 0..2")]
+fn dense_fanout_from_two_pass_rejects_key_at_bound() {
+    let _ = DenseFanout::from_two_pass(2, || [(2_usize, 1_u32)]);
+}
+
+#[test]
+#[should_panic(expected = "second pass")]
+fn dense_fanout_from_two_pass_rejects_disagreeing_second_pass() {
+    let mut pass = 0_u8;
+    let _ = DenseFanout::from_two_pass(2, || {
+        pass += 1;
+        if pass == 1 {
+            vec![(0_usize, 1_u32), (1, 2)]
+        } else {
+            vec![(0_usize, 1_u32)]
+        }
+    });
+}
+
+#[test]
+fn sorted_map_entries_exposes_the_sorted_slice() {
+    let empty = SortedMap::<&str, u32>::default();
+    assert_eq!(empty.entries(), []);
+
+    let map = SortedMap::from_pairs(
+        vec![("c", 3_u32), ("a", 1), ("b", 2), ("a", 4)],
+        |slot, value| *slot += value,
+    );
+    assert_eq!(map.entries(), &[("a", 5), ("b", 2), ("c", 3)]);
 }
