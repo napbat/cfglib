@@ -331,6 +331,7 @@ impl<N: DenseId> SccDecomposition<N> {
     }
 
     /// The nodes of component `index`.
+    #[inline]
     fn run(&self, index: usize) -> &[N] {
         &self.nodes[slot(self.offsets[index])..slot(self.offsets[index + 1])]
     }
@@ -343,6 +344,7 @@ impl<N: DenseId> SccDecomposition<N> {
     /// graph, such as one the graph removed, and when it is beyond the graph's
     /// node bound.
     #[must_use]
+    #[inline]
     pub fn component_index(&self, node: N) -> usize {
         let index = self.component_of[node.index()];
         assert!(
@@ -359,27 +361,49 @@ impl<N: DenseId> SccDecomposition<N> {
     ///
     /// Panics under the conditions of [`component_index`](Self::component_index).
     #[must_use]
+    #[inline]
     pub fn component(&self, node: N) -> Scc<'_, N> {
         Scc {
             nodes: self.run(self.component_index(node)),
         }
     }
 
+    /// Return the nodes of component `index`, in ascending order.
+    ///
+    /// This is the `O(1)` indexed counterpart to
+    /// [`components`](Self::components).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `index` is not below
+    /// [`component_count`](Self::component_count).
+    #[must_use]
+    #[inline]
+    pub fn component_nodes(&self, index: usize) -> &[N] {
+        let Some(&[start, end]) = self.offsets.get(index..).and_then(<[u32]>::first_chunk) else {
+            component_outside(index, self.component_count())
+        };
+        &self.nodes[slot(start)..slot(end)]
+    }
+
     /// Return each component's nodes, ascending, in component order.
     pub fn components(&self) -> impl ExactSizeIterator<Item = &[N]> + DoubleEndedIterator + Clone {
-        self.offsets
-            .windows(2)
-            .map(|run| &self.nodes[slot(run[0])..slot(run[1])])
+        Components {
+            nodes: &self.nodes,
+            offsets: &self.offsets,
+        }
     }
 
     /// Return the number of components.
     #[must_use]
+    #[inline]
     pub fn component_count(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// Return whether the decomposition contains no components.
     #[must_use]
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.component_count() == 0
     }
@@ -619,6 +643,91 @@ impl<N: DenseId> SccDecomposition<N> {
             }
         }
     }
+}
+
+/// Iterator returned by [`SccDecomposition::components`], with `O(1)`
+/// [`Iterator::nth`] and [`DoubleEndedIterator::nth_back`] (unlike
+/// `slice::Windows`, which advances one element at a time).
+struct Components<'a, N> {
+    nodes: &'a [N],
+    offsets: &'a [u32],
+}
+
+impl<N> Clone for Components<'_, N> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            nodes: self.nodes,
+            offsets: self.offsets,
+        }
+    }
+}
+
+impl<'a, N> Iterator for Components<'a, N> {
+    type Item = &'a [N];
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let &[start, end, ..] = self.offsets else {
+            return None;
+        };
+        self.offsets = &self.offsets[1..];
+        Some(&self.nodes[slot(start)..slot(end)])
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.offsets.len().saturating_sub(1);
+        (len, Some(len))
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.len() {
+            self.offsets = &[];
+            return None;
+        }
+        self.offsets = &self.offsets[n..];
+        self.next()
+    }
+}
+
+impl<N> DoubleEndedIterator for Components<'_, N> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let &[.., start, end] = self.offsets else {
+            return None;
+        };
+        self.offsets = &self.offsets[..self.offsets.len() - 1];
+        Some(&self.nodes[slot(start)..slot(end)])
+    }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n >= self.len() {
+            self.offsets = &[];
+            return None;
+        }
+        self.offsets = &self.offsets[..self.offsets.len() - n];
+        self.next_back()
+    }
+}
+
+impl<N> ExactSizeIterator for Components<'_, N> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+}
+
+impl<N> core::iter::FusedIterator for Components<'_, N> {}
+
+/// Panic path for [`SccDecomposition::component_nodes`], kept out of line so
+/// the indexed lookup stays small enough to inline.
+#[cold]
+#[inline(never)]
+fn component_outside(index: usize, count: usize) -> ! {
+    panic!("component index {index} is outside the decomposition of {count} components");
 }
 
 /// Whether the nodes of one component hold a cycle: there are several of

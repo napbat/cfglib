@@ -76,6 +76,7 @@ impl Worklist {
     }
 
     /// Queues `index` unless it is already queued.
+    #[inline]
     pub(crate) fn insert(&mut self, index: usize) {
         self.cursor = self.cursor.min(bit_slot(index).0);
         self.queued.insert(index);
@@ -91,6 +92,7 @@ impl Worklist {
     }
 
     /// Removes and returns the lowest queued index.
+    #[inline]
     pub(crate) fn pop_first(&mut self) -> Option<usize> {
         let words = self.queued.words();
         while let Some(&word) = words.get(self.cursor) {
@@ -105,6 +107,7 @@ impl Worklist {
     }
 
     /// Whether `index` is queued.
+    #[inline]
     pub(super) fn contains(&self, index: usize) -> bool {
         self.queued.get(index)
     }
