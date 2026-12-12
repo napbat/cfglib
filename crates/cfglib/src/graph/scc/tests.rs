@@ -691,3 +691,105 @@ fn scratch_compute_in_and_recompute_in_match_compute_and_reuse_capacity() {
         );
     }
 }
+
+#[test]
+fn component_nodes_and_random_access_iterator_agree_with_components() {
+    for (name, graph) in fixtures() {
+        for numbering in [SccNumbering::LeavesFirst, SccNumbering::SourcesFirst] {
+            let scc = SccDecomposition::compute(&graph, numbering);
+            let all: Vec<&[NodeId]> = scc.components().collect();
+            assert_eq!(all.len(), scc.component_count(), "{name}/{numbering:?}");
+
+            for (index, &expected) in all.iter().enumerate() {
+                assert_eq!(
+                    scc.component_nodes(index),
+                    expected,
+                    "{name}/{numbering:?} component_nodes({index})"
+                );
+                let mut forward = scc.components();
+                assert_eq!(
+                    forward.nth(index),
+                    Some(expected),
+                    "{name}/{numbering:?} nth({index})"
+                );
+                assert_eq!(
+                    forward.len(),
+                    all.len() - index - 1,
+                    "{name}/{numbering:?} len after nth({index})"
+                );
+
+                let back_skip = all.len() - 1 - index;
+                let mut backward = scc.components();
+                assert_eq!(
+                    backward.nth_back(back_skip),
+                    Some(expected),
+                    "{name}/{numbering:?} nth_back({back_skip})"
+                );
+                assert_eq!(
+                    backward.len(),
+                    index,
+                    "{name}/{numbering:?} len after nth_back({back_skip})"
+                );
+            }
+
+            let mut forward = scc.components();
+            assert_eq!(
+                forward.nth(all.len()),
+                None,
+                "{name}/{numbering:?} nth at end"
+            );
+            assert_eq!(forward.len(), 0);
+            assert_eq!(forward.next(), None);
+
+            let mut backward = scc.components();
+            assert_eq!(
+                backward.nth_back(all.len()),
+                None,
+                "{name}/{numbering:?} nth_back at end"
+            );
+            assert_eq!(backward.len(), 0);
+            assert_eq!(backward.next_back(), None);
+
+            // Alternating forward and backward steps on one iterator.
+            let mut both = scc.components();
+            let mut lo = 0_usize;
+            let mut hi = all.len();
+            while lo < hi {
+                assert_eq!(
+                    both.next(),
+                    Some(all[lo]),
+                    "{name}/{numbering:?} front {lo}"
+                );
+                lo += 1;
+                if lo < hi {
+                    hi -= 1;
+                    assert_eq!(
+                        both.next_back(),
+                        Some(all[hi]),
+                        "{name}/{numbering:?} back {hi}"
+                    );
+                }
+            }
+            assert_eq!(both.next(), None);
+            assert_eq!(both.next_back(), None);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "outside the decomposition of 0 components")]
+fn component_nodes_on_empty_decomposition_panics() {
+    let empty = SccDecomposition::<NodeId>::default();
+    let _ = empty.component_nodes(0);
+}
+
+#[test]
+#[should_panic(expected = "outside the decomposition of 3 components")]
+fn component_nodes_past_component_count_panics() {
+    let mut graph = Graph::<(), ()>::new();
+    let [a, b, c] = [(); 3].map(|()| graph.add_node(()));
+    graph.add_edge(a, b, ());
+    graph.add_edge(b, c, ());
+    let scc = SccDecomposition::compute(&graph, SccNumbering::LeavesFirst);
+    let _ = scc.component_nodes(3);
+}

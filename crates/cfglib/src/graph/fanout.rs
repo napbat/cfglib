@@ -385,21 +385,20 @@ impl<V, K: DenseId> DenseFanout<V, K> {
         }
         let value_count = pairs.len();
 
-        // The offsets column doubles as the placement cursors, so building
-        // needs no column of its own for them: placing puts each pair at its
-        // key's run start and advances it. A slot can only be written through
-        // an owned `Option`; every slot is written exactly once, because the
-        // counting pass reserved one per pair.
-        let mut offsets = Vec::with_capacity(bound + 2);
+        // The offsets column doubles as the placement cursors, sized to the
+        // final `bound + 1` length so `into_boxed_slice` needs no shrinking
+        // reallocation after the single in-place shift.
+        let mut offsets = Vec::with_capacity(bound + 1);
         count_runs(bound, pairs.iter().map(|&(key, _)| key), &mut offsets);
         let mut slots: Vec<Option<V>> = Vec::with_capacity(value_count);
         slots.resize_with(value_count, || None);
         for (key, value) in pairs {
-            let cursor = &mut offsets[key.index() + 1];
+            let cursor = &mut offsets[key.index()];
             slots[*cursor as usize] = Some(value);
             *cursor += 1;
         }
-        offsets.truncate(bound + 1);
+        offsets.copy_within(0..bound, 1);
+        offsets[0] = 0;
         let values = slots
             .into_iter()
             .map(|slot| slot.expect("every counted pair filled its reserved slot"))
@@ -472,12 +471,14 @@ impl<V, K: DenseId> DenseFanout<V, K> {
 
     /// The exclusive upper bound of the key space.
     #[must_use]
+    #[inline]
     pub fn bound(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// The number of values across every run.
     #[must_use]
+    #[inline]
     pub fn value_count(&self) -> usize {
         self.values.len()
     }
@@ -555,7 +556,7 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
             );
             return Self::default();
         }
-        let mut offsets = Vec::new();
+        let mut offsets = Vec::with_capacity(bound + 1);
         let mut values = Vec::new();
         Self::group_into(bound, pairs, &mut offsets, &mut values);
         Self {
@@ -589,7 +590,7 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
         values: &mut Vec<V>,
     ) {
         count_runs(bound, pairs().into_iter().map(|(key, _)| key), offsets);
-        let total = offsets[bound + 1] as usize;
+        let total = offsets[bound] as usize;
         values.clear();
         // The first pair also fills the column, since every slot is written
         // once.
@@ -606,7 +607,7 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
                 if index >= bound {
                     key_outside(bound);
                 }
-                let cursor = &mut offsets[index + 1];
+                let cursor = &mut offsets[index];
                 let slot = *cursor as usize;
                 assert!(
                     slot < total,
@@ -625,7 +626,8 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
             placed, total,
             "dense fan-out second pass yielded {placed} pairs but the first counted {total}"
         );
-        offsets.truncate(bound + 1);
+        offsets.copy_within(0..bound, 1);
+        offsets[0] = 0;
         assert!(
             offsets[bound] as usize == total
                 && offsets.windows(2).all(|window| window[0] <= window[1]),
@@ -635,14 +637,14 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
 }
 
 /// Counts the pairs of each key into `offsets` and turns the counts into the
-/// start of each key's run, one entry late: `offsets` then holds `bound + 2`
-/// entries, and the run of `key` starts at `offsets[key + 1]`.
+/// start of each key's run: `offsets` holds `bound + 1` entries, with the run
+/// of `key` starting at `offsets[key]` and the total pair count at
+/// `offsets[bound]`.
 ///
 /// The placing pass that follows puts each pair at its key's entry and
-/// advances it, which leaves the entry at the end of the key's run, the start
-/// of the next. The first `bound + 1` entries are then the run bounds, each
-/// run in the order its pairs arrived in, and the last entry is a spare to
-/// truncate.
+/// advances it, which leaves `offsets[key]` at the end of the key's run. A
+/// single in-place shift right by one with a leading zero then turns `offsets`
+/// into the final `bound + 1` run bounds without an extra slot or reallocation.
 ///
 /// # Panics
 ///
@@ -650,21 +652,23 @@ impl<V: Copy, K: DenseId> DenseFanout<V, K> {
 /// `u32::MAX`.
 fn count_runs<K: DenseId>(bound: usize, keys: impl Iterator<Item = K>, offsets: &mut Vec<u32>) {
     offsets.clear();
-    offsets.resize(bound + 2, 0);
-    let counts = &mut offsets[2..];
+    offsets.resize(bound + 1, 0);
+    let counts = &mut offsets[..bound];
     for key in keys {
         let Some(count) = counts.get_mut(key.index()) else {
             key_outside(bound)
         };
         *count += 1;
     }
-    let mut end = 0_u32;
-    for count in counts {
-        end = end
-            .checked_add(*count)
+    let mut start = 0_u32;
+    for slot in counts {
+        let count = *slot;
+        *slot = start;
+        start = start
+            .checked_add(count)
             .expect("dense fan-out value count exceeds u32::MAX");
-        *count = end;
     }
+    offsets[bound] = start;
 }
 
 impl<V, K: DenseId> Default for DenseFanout<V, K> {

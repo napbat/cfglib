@@ -61,12 +61,14 @@ impl DenseBits {
 
     /// The universe size the set was created with.
     #[must_use]
+    #[inline]
     pub const fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the universe is empty.
     #[must_use]
+    #[inline]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -77,6 +79,7 @@ impl DenseBits {
     ///
     /// Panics when `index` is outside the universe.
     #[must_use]
+    #[inline]
     pub fn get(&self, index: usize) -> bool {
         let (word, bit) = self.slot(index);
         self.words[word] & bit != 0
@@ -87,6 +90,7 @@ impl DenseBits {
     /// # Panics
     ///
     /// Panics when `index` is outside the universe.
+    #[inline]
     pub fn insert(&mut self, index: usize) -> bool {
         let (word, bit) = self.slot(index);
         let newly = self.words[word] & bit == 0;
@@ -99,6 +103,7 @@ impl DenseBits {
     /// # Panics
     ///
     /// Panics when `index` is outside the universe.
+    #[inline]
     pub fn remove(&mut self, index: usize) -> bool {
         let (word, bit) = self.slot(index);
         let was_set = self.words[word] & bit != 0;
@@ -107,6 +112,7 @@ impl DenseBits {
     }
 
     /// The word holding `index` and the mask of its bit within that word.
+    #[inline]
     fn slot(&self, index: usize) -> (usize, u64) {
         assert!(
             index < self.len,
@@ -188,12 +194,14 @@ impl DenseBits {
     /// indices `64 * w .. 64 * w + 64`; the last word's bits above the
     /// universe are always zero.
     #[must_use]
+    #[inline]
     pub fn words(&self) -> &[u64] {
         &self.words
     }
 
     /// Whether the set contains at least one index.
     #[must_use]
+    #[inline]
     pub fn any(&self) -> bool {
         self.words.iter().any(|&word| word != 0)
     }
@@ -242,6 +250,7 @@ impl DenseBits {
 /// This is the packing every bit row in the crate shares: 64 indices per
 /// word, least-significant bit first. A caller that keeps its rows in one
 /// flat `u64` buffer instead of in [`DenseBits`] reads it from here.
+#[inline]
 pub(super) const fn bit_slot(index: usize) -> (usize, u64) {
     (index / 64, 1 << (index % 64))
 }
