@@ -68,7 +68,7 @@ pub(crate) struct CutBuffers {
     /// Whether each block is an entry block of the component being cut.
     entry: Vec<bool>,
     /// Blocks a search has yet to expand.
-    stack: Vec<usize>,
+    stack: Vec<u32>,
 }
 
 impl CutBuffers {

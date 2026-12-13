@@ -30,7 +30,17 @@ pub(crate) const NO_INDEX: u32 = u32::MAX;
 #[inline]
 #[must_use]
 pub(crate) fn word(index: usize) -> u32 {
-    u32::try_from(index).expect("a dense index below a checked bound fits in u32")
+    match u32::try_from(index) {
+        Ok(value) => value,
+        Err(_) => index_overflow(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn index_overflow() -> ! {
+    panic!("a dense index below a checked bound fits in u32")
 }
 
 /// The dense index a stored word names.
@@ -49,12 +59,19 @@ pub(crate) const fn slot(word: u32) -> usize {
 /// # Panics
 ///
 /// Panics when `bound` exceeds `u32::MAX`.
+#[inline]
 #[track_caller]
 pub(crate) fn check_bound(bound: usize, what: &str) {
-    assert!(
-        u32::try_from(bound).is_ok(),
-        "{what} exceeds the dense u32 range"
-    );
+    if u32::try_from(bound).is_err() {
+        bound_overflow(what);
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn bound_overflow(what: &str) -> ! {
+    panic!("{what} exceeds the dense u32 range")
 }
 
 /// Defines a dense identity newtype backed by a `u32`.

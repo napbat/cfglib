@@ -29,7 +29,7 @@ use alloc::vec::Vec;
 
 use crate::graph::epoch::{EpochMarks, grow_to};
 use crate::graph::view::{DenseId, GraphView};
-use crate::identity::{NO_INDEX, check_bound, word};
+use crate::identity::{NO_INDEX, check_bound, slot, word};
 
 /// The buffers [`weak_control_closure_in`] fills, owned by the caller.
 ///
@@ -48,13 +48,13 @@ pub struct ControlClosureScratch {
     /// clearing pass.
     visited: EpochMarks,
     /// Vertices of the set not propagated yet.
-    work: Vec<usize>,
+    work: Vec<u32>,
     /// Vertices a search has yet to expand.
-    stack: Vec<usize>,
+    stack: Vec<u32>,
     /// Candidates of the current propagation.
-    candidates: Vec<usize>,
+    candidates: Vec<u32>,
     /// Every vertex labeled, each once, to read and restore.
-    touched: Vec<usize>,
+    touched: Vec<u32>,
 }
 
 /// Return the weak control-closure of `seeds` in `graph`: the seeds, and
@@ -181,24 +181,23 @@ pub fn weak_control_closure_in<G: GraphView>(
         }
     }
 
-    while let Some(vertex) = scratch.work.pop() {
-        scratch.propagate(graph, vertex);
+    while let Some(own) = scratch.work.pop() {
+        scratch.propagate(graph, own);
         let ControlClosureScratch {
             label, candidates, ..
         } = &mut *scratch;
         // A candidate decides when one of its successors still reaches
         // another vertex of the set first.
-        let own = word(vertex);
         candidates.retain(|&candidate| {
             graph
-                .successors(G::NodeId::from_index(candidate))
+                .successors(G::NodeId::from_index(slot(candidate)))
                 .any(|next| {
                     let next = label[next.index()];
                     next != NO_INDEX && next != own
                 })
         });
         for position in 0..scratch.candidates.len() {
-            scratch.close(scratch.candidates[position]);
+            scratch.close(slot(scratch.candidates[position]));
         }
     }
 
@@ -215,15 +214,16 @@ pub fn weak_control_closure_in<G: GraphView>(
     } = &mut *scratch;
     stack.clear();
     for seed in out.iter() {
-        visited.mark(seed.index());
-        stack.push(seed.index());
+        let index = seed.index();
+        visited.mark(index);
+        stack.push(word(index));
     }
     while let Some(vertex) = stack.pop() {
-        for next in graph.successors(G::NodeId::from_index(vertex)) {
+        for next in graph.successors(G::NodeId::from_index(slot(vertex))) {
             let next = next.index();
             if !visited.is_marked(next) {
                 visited.mark(next);
-                stack.push(next);
+                stack.push(word(next));
             }
         }
     }
@@ -231,14 +231,16 @@ pub fn weak_control_closure_in<G: GraphView>(
     out.extend(
         touched
             .iter()
-            .filter(|&&vertex| closed[vertex] && visited.is_marked(vertex))
-            .map(|&vertex| G::NodeId::from_index(vertex)),
+            .map(|&vertex| slot(vertex))
+            .filter(|&vertex| closed[vertex] && visited.is_marked(vertex))
+            .map(G::NodeId::from_index),
     );
     out.sort_unstable_by_key(|vertex| vertex.index());
 
     for &vertex in touched.iter() {
-        closed[vertex] = false;
-        label[vertex] = NO_INDEX;
+        let index = slot(vertex);
+        closed[index] = false;
+        label[index] = NO_INDEX;
     }
     touched.clear();
 }
@@ -246,38 +248,40 @@ pub fn weak_control_closure_in<G: GraphView>(
 impl ControlClosureScratch {
     /// Put `vertex` in the set, as its own label, to be propagated.
     fn close(&mut self, vertex: usize) {
+        let vertex_word = word(vertex);
         if self.label[vertex] == NO_INDEX {
-            self.touched.push(vertex);
+            self.touched.push(vertex_word);
         }
         self.closed[vertex] = true;
-        self.label[vertex] = word(vertex);
-        self.work.push(vertex);
+        self.label[vertex] = vertex_word;
+        self.work.push(vertex_word);
     }
 
-    /// Label with `vertex` every vertex whose paths reach `vertex` before
-    /// any other vertex of the set, and collect as candidates those of them
-    /// that carried another label and have two successors.
-    fn propagate<G: GraphView>(&mut self, graph: &G, vertex: usize) {
-        let own = word(vertex);
+    /// Label with `own` every vertex whose paths reach `own` before any other
+    /// vertex of the set, and collect as candidates those of them that
+    /// carried another label and have two successors.
+    fn propagate<G: GraphView>(&mut self, graph: &G, own: u32) {
+        let vertex = slot(own);
         self.visited.reset();
         self.candidates.clear();
         self.stack.clear();
-        self.stack.push(vertex);
+        self.stack.push(own);
         self.visited.mark(vertex);
         while let Some(current) = self.stack.pop() {
-            for before in graph.predecessors(G::NodeId::from_index(current)) {
+            for before in graph.predecessors(G::NodeId::from_index(slot(current))) {
                 let index = before.index();
                 if self.closed[index] || self.visited.is_marked(index) {
                     continue;
                 }
                 self.visited.mark(index);
+                let index_word = word(index);
                 if self.label[index] == NO_INDEX {
-                    self.touched.push(index);
+                    self.touched.push(index_word);
                 } else if graph.successors(before).nth(1).is_some() {
-                    self.candidates.push(index);
+                    self.candidates.push(index_word);
                 }
                 self.label[index] = own;
-                self.stack.push(index);
+                self.stack.push(index_word);
             }
         }
     }

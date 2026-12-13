@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 
 use crate::graph::epoch::grow_to;
 use crate::graph::view::{DenseId, GraphView};
+use crate::identity::{check_bound, slot, word};
 
 /// The buffers [`nontermination_sensitive_controllers_in`] fills, owned by
 /// the caller.
@@ -38,9 +39,9 @@ pub struct NonterminationScratch {
     counted: Vec<bool>,
     red: Vec<bool>,
     /// `node`, then every block counted, each once, to read and restore.
-    touched: Vec<usize>,
+    touched: Vec<u32>,
     /// Red blocks whose predecessors are yet to be counted down.
-    stack: Vec<usize>,
+    stack: Vec<u32>,
 }
 
 /// Return the predicates that `node` is nontermination-sensitively control
@@ -148,6 +149,10 @@ pub fn nontermination_sensitive_controllers_in<G: GraphView>(
 ) {
     out.clear();
     let bound = graph.node_bound();
+    check_bound(
+        bound,
+        "node bound of nontermination-sensitive control dependence",
+    );
     assert!(
         node.index() < bound,
         "the dependent is not a node of the graph"
@@ -164,25 +169,26 @@ pub fn nontermination_sensitive_controllers_in<G: GraphView>(
     grow_to(red, bound, false);
 
     let start = node.index();
+    let start_word = word(start);
     red[start] = true;
-    touched.push(start);
-    stack.push(start);
+    touched.push(start_word);
+    stack.push(start_word);
     while let Some(block) = stack.pop() {
-        for before in graph.predecessors(G::NodeId::from_index(block)) {
+        for before in graph.predecessors(G::NodeId::from_index(slot(block))) {
             let index = before.index();
             if red[index] {
                 continue;
             }
             if !counted[index] {
                 counted[index] = true;
-                touched.push(index);
+                touched.push(word(index));
                 pending[index] = u32::try_from(graph.successors(before).count())
                     .expect("a block's successor count fits in u32");
             }
             pending[index] -= 1;
             if pending[index] == 0 {
                 red[index] = true;
-                stack.push(index);
+                stack.push(word(index));
             }
         }
     }
@@ -202,14 +208,16 @@ pub fn nontermination_sensitive_controllers_in<G: GraphView>(
     out.extend(
         touched[1..]
             .iter()
-            .filter(|&&block| !red[block])
-            .map(|&block| G::NodeId::from_index(block)),
+            .map(|&block| slot(block))
+            .filter(|&block| !red[block])
+            .map(G::NodeId::from_index),
     );
     out.sort_unstable_by_key(|block| block.index());
 
     for &block in touched.iter() {
-        counted[block] = false;
-        red[block] = false;
+        let index = slot(block);
+        counted[index] = false;
+        red[index] = false;
     }
     touched.clear();
 }

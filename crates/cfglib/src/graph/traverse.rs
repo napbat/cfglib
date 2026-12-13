@@ -30,6 +30,7 @@ use core::ops::ControlFlow;
 
 use crate::graph::search::Visit;
 use crate::graph::view::{DenseId, Direction, GraphView, assert_in_bound};
+use crate::identity::{check_bound, slot, word};
 
 /// One adjacency axis of a [`GraphView`], as a **type** rather than a
 /// value.
@@ -190,24 +191,24 @@ impl<G: GraphView, A: Adjacency> Steps<G> for A {
 pub(crate) struct Indexed<A>(pub(crate) A);
 
 impl<G: GraphView, A: Adjacency> Steps<G> for Indexed<A> {
-    type Node = usize;
-    type Step = usize;
+    type Node = u32;
+    type Step = u32;
 
     #[inline]
-    fn steps(self, graph: &G, node: usize) -> impl Iterator<Item = usize> + '_ {
+    fn steps(self, graph: &G, node: u32) -> impl Iterator<Item = u32> + '_ {
         self.0
-            .neighbors(graph, G::NodeId::from_index(node))
-            .map(DenseId::index)
+            .neighbors(graph, G::NodeId::from_index(slot(node)))
+            .map(|neighbor| word(neighbor.index()))
     }
 
     #[inline]
-    fn target(self, _graph: &G, step: usize) -> usize {
+    fn target(self, _graph: &G, step: u32) -> u32 {
         step
     }
 
     #[inline]
-    fn index(node: usize) -> usize {
-        node
+    fn index(node: u32) -> usize {
+        slot(node)
     }
 }
 
@@ -459,7 +460,7 @@ pub(crate) fn reachable_in<G: GraphView>(
     direction: Direction,
     within: Option<&[bool]>,
     visited: &mut Vec<bool>,
-    stack: &mut Vec<usize>,
+    stack: &mut Vec<u32>,
 ) {
     by_axis!(direction, reach(graph, seeds, within, visited, stack));
 }
@@ -478,24 +479,27 @@ fn reach<G: GraphView, A: Adjacency>(
     seeds: impl IntoIterator<Item = G::NodeId>,
     within: Option<&[bool]>,
     visited: &mut Vec<bool>,
-    stack: &mut Vec<usize>,
+    stack: &mut Vec<u32>,
 ) {
+    let bound = graph.node_bound();
+    check_bound(bound, "node bound of reachability");
     visited.clear();
-    visited.resize(graph.node_bound(), false);
+    visited.resize(bound, false);
     stack.clear();
     for seed in seeds {
         assert_in_bound(graph, seed, "seed node");
-        if !core::mem::replace(&mut visited[seed.index()], true) {
-            stack.push(seed.index());
+        let index = seed.index();
+        if !core::mem::replace(&mut visited[index], true) {
+            stack.push(word(index));
         }
     }
     while let Some(index) = stack.pop() {
-        for next in axis.neighbors(graph, G::NodeId::from_index(index)) {
+        for next in axis.neighbors(graph, G::NodeId::from_index(slot(index))) {
             let next = next.index();
             if within.is_none_or(|within| within[next])
                 && !core::mem::replace(&mut visited[next], true)
             {
-                stack.push(next);
+                stack.push(word(next));
             }
         }
     }

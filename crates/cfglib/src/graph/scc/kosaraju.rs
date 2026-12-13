@@ -10,7 +10,7 @@ use crate::graph::traverse::{
     DepthFirstStack, DepthFirstVisitor, Indexed, Outgoing, depth_first_core,
 };
 use crate::graph::view::{DenseId, GraphView};
-use crate::identity::{NO_INDEX, word};
+use crate::identity::{NO_INDEX, slot, word};
 
 /// Type-erased working buffers of Kosaraju's two passes, holding dense node
 /// indices so one scratch serves graphs of any node-id type.
@@ -19,11 +19,11 @@ pub(super) struct KosarajuScratch {
     /// Visited flags for the forward depth-first forest.
     visited: Vec<bool>,
     /// Explicit frame stack and step arena for the forward pass.
-    dfs: DepthFirstStack<usize, usize>,
+    dfs: DepthFirstStack<u32, u32>,
     /// Dense node indices in ascending finish order from the forward pass.
-    finish_order: Vec<usize>,
+    finish_order: Vec<u32>,
     /// Explicit traversal stack for the reverse component collection pass.
-    stack: Vec<usize>,
+    stack: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -42,16 +42,16 @@ impl KosarajuScratch {
 }
 
 /// Depth-first visitor that records each finished node's dense index.
-struct FinishOrder<'a>(&'a mut Vec<usize>);
+struct FinishOrder<'a>(&'a mut Vec<u32>);
 
-impl DepthFirstVisitor<usize, usize, ()> for FinishOrder<'_> {
+impl DepthFirstVisitor<u32, u32, ()> for FinishOrder<'_> {
     #[inline]
-    fn discover(&mut self, _node: usize, _depth: usize) -> ControlFlow<(), Visit> {
+    fn discover(&mut self, _node: u32, _depth: usize) -> ControlFlow<(), Visit> {
         ControlFlow::Continue(Visit::Descend)
     }
 
     #[inline]
-    fn finish(&mut self, node: usize) -> ControlFlow<()> {
+    fn finish(&mut self, node: u32) -> ControlFlow<()> {
         self.0.push(node);
         ControlFlow::Continue(())
     }
@@ -83,29 +83,30 @@ pub(super) fn sources_first_into<G: GraphView>(
     depth_first_core(
         Indexed(Outgoing),
         graph,
-        graph.node_ids().map(DenseId::index),
+        graph.node_ids().map(|node| word(node.index())),
         scratch.visited.as_mut_slice(),
         &mut scratch.dfs,
         &mut FinishOrder(&mut scratch.finish_order),
     );
 
     scratch.stack.clear();
-    for &root_index in scratch.finish_order.iter().rev() {
+    for &root_word in scratch.finish_order.iter().rev() {
+        let root_index = slot(root_word);
         if result.component_of[root_index] != NO_INDEX {
             continue;
         }
 
         let index = word(result.component_count());
         result.component_of[root_index] = index;
-        scratch.stack.push(root_index);
-        while let Some(node_index) = scratch.stack.pop() {
-            let node = G::NodeId::from_index(node_index);
+        scratch.stack.push(root_word);
+        while let Some(node_word) = scratch.stack.pop() {
+            let node = G::NodeId::from_index(slot(node_word));
             result.nodes.push(node);
             for predecessor in graph.predecessors(node) {
                 let pred_index = predecessor.index();
                 if result.component_of[pred_index] == NO_INDEX {
                     result.component_of[pred_index] = index;
-                    scratch.stack.push(pred_index);
+                    scratch.stack.push(word(pred_index));
                 }
             }
         }

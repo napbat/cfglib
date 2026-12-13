@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use crate::block::BlockId;
 use crate::graph::dominator::{DominatorScratch, DominatorTree};
 use crate::graph::view::{DenseId, GraphView, Positions, Renumbered, Reversed, Rooted};
+use crate::identity::{slot, word};
 
 /// The strong articulation points and strong bridges of one strongly
 /// connected component of a graph.
@@ -94,7 +95,7 @@ pub struct StrongCutScratch {
     /// tests the root.
     reached: Vec<bool>,
     /// The nodes that search has yet to expand.
-    stack: Vec<usize>,
+    stack: Vec<u32>,
 }
 
 impl<N: DenseId> StrongCuts<N> {
@@ -221,7 +222,7 @@ fn reaches_all_without<V: GraphView<NodeId = usize>>(
     view: &V,
     removed: usize,
     reached: &mut Vec<bool>,
-    stack: &mut Vec<usize>,
+    stack: &mut Vec<u32>,
 ) -> bool {
     let start = usize::from(removed == 0);
     reached.clear();
@@ -229,14 +230,14 @@ fn reaches_all_without<V: GraphView<NodeId = usize>>(
     reached[removed] = true;
     reached[start] = true;
     stack.clear();
-    stack.push(start);
+    stack.push(word(start));
     let mut count = 2;
     while let Some(node) = stack.pop() {
-        for next in view.successors(node) {
+        for next in view.successors(slot(node)) {
             if !reached[next] {
                 reached[next] = true;
                 count += 1;
-                stack.push(next);
+                stack.push(word(next));
             }
         }
     }

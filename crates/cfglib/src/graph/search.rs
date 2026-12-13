@@ -37,6 +37,7 @@ use crate::graph::traverse::{
     Adjacency, DepthFirstStack, Indexed, PathMarks, breadth_first_core, by_axis, depth_first_core,
 };
 use crate::graph::view::{DenseId, Direction, GraphView, assert_in_bound};
+use crate::identity::{check_bound, slot, word};
 
 /// The frontier discipline of a [`search`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,11 +170,11 @@ pub struct SearchScratch {
     /// The visited marks, reset by an epoch bump per search.
     marks: EpochMarks,
     /// The seeds, materialized so they can be validated before the walk.
-    seeds: Vec<usize>,
+    seeds: Vec<u32>,
     /// The breadth-first queue.
-    queue: Vec<usize>,
+    queue: Vec<u32>,
     /// The depth-first frames and their steps.
-    stack: DepthFirstStack<usize, usize>,
+    stack: DepthFirstStack<u32, u32>,
 }
 
 /// Search `graph` from `seeds` along `direction` under a configurable
@@ -238,7 +239,8 @@ pub struct SearchScratch {
 ///
 /// # Panics
 ///
-/// Panics when a seed is not a node in `graph`, or when `config` pairs
+/// Panics when a seed is not a node in `graph`, when `graph.node_bound()`
+/// exceeds the dense `u32` range, or when `config` pairs
 /// [`SearchOrder::BreadthFirst`] with [`VisitedPolicy::Path`] — a
 /// breadth-first frontier has no unwind on which to un-mark.
 #[must_use]
@@ -276,8 +278,8 @@ pub fn search<G: GraphView, B>(
 /// # Panics
 ///
 /// Panics on the inputs [`search`] rejects: a seed that is not a node in
-/// `graph`, and [`SearchOrder::BreadthFirst`] paired with
-/// [`VisitedPolicy::Path`].
+/// `graph`, a `graph.node_bound()` that exceeds the dense `u32` range, and
+/// [`SearchOrder::BreadthFirst`] paired with [`VisitedPolicy::Path`].
 #[must_use]
 pub fn search_in<G: GraphView, B>(
     scratch: &mut SearchScratch,
@@ -287,6 +289,8 @@ pub fn search_in<G: GraphView, B>(
     config: SearchConfig,
     visitor: impl FnMut(G::NodeId, usize) -> ControlFlow<B, Visit>,
 ) -> Option<B> {
+    let bound = graph.node_bound();
+    check_bound(bound, "node bound of a search");
     // `reserve_exact` before the fill: it is a no-op on a scratch that already
     // has the room, and on the *fresh* scratch `search` hands over it is what
     // keeps a one-seed search cheap. A bare `extend` from an empty buffer
@@ -295,11 +299,11 @@ pub fn search_in<G: GraphView, B>(
     scratch.seeds.clear();
     let staged = seeds.into_iter().map(|seed| {
         assert_in_bound(graph, seed, "seed node");
-        seed.index()
+        word(seed.index())
     });
     scratch.seeds.reserve_exact(staged.size_hint().0);
     scratch.seeds.extend(staged);
-    scratch.marks.grow_to(graph.node_bound());
+    scratch.marks.grow_to(bound);
     scratch.marks.reset();
 
     // The direction becomes a type here and nowhere else: each core is generic
@@ -339,10 +343,10 @@ pub(crate) fn may_expand(max_depth: Option<usize>, depth: usize) -> bool {
 fn bounded<N: DenseId, B>(
     visitor: &mut impl FnMut(N, usize) -> ControlFlow<B, Visit>,
     max_depth: Option<usize>,
-    node: usize,
+    node: u32,
     depth: usize,
 ) -> ControlFlow<B, Visit> {
-    match visitor(N::from_index(node), depth) {
+    match visitor(N::from_index(slot(node)), depth) {
         ControlFlow::Continue(Visit::Descend) if !may_expand(max_depth, depth) => {
             ControlFlow::Continue(Visit::Skip)
         }
@@ -411,8 +415,9 @@ fn breadth_first_global<G: GraphView, A: Adjacency, B>(
     } = scratch;
     queue.clear();
     for &seed in &*seeds {
-        if !marks.is_marked(seed) {
-            marks.mark(seed);
+        let index = slot(seed);
+        if !marks.is_marked(index) {
+            marks.mark(index);
             queue.push(seed);
         }
     }
@@ -422,10 +427,11 @@ fn breadth_first_global<G: GraphView, A: Adjacency, B>(
         queue,
         |node, depth| bounded(&mut visitor, config.max_depth, node, depth),
         |_, _, to, _| {
-            if marks.is_marked(to) {
+            let index = slot(to);
+            if marks.is_marked(index) {
                 return false;
             }
-            marks.mark(to);
+            marks.mark(index);
             true
         },
     )
