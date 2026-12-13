@@ -36,6 +36,7 @@ use super::Graph;
 use super::edge::EdgeRecord;
 use super::id::{Id, IdTag};
 use super::liveness::LiveSet;
+use super::renumbering::AxisMap;
 
 /// The largest number of slots a dense store can address. A link is a `u32`
 /// with [`NO_INDEX`] for its absence, so a chain slot costs four bytes instead
@@ -482,11 +483,14 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
     pub(super) fn reordered_adjacency(
         &self,
         direction: Direction,
-        node_map: &[u32],
-        edge_map: &[u32],
+        node_map: &AxisMap,
+        edge_map: &AxisMap,
     ) -> Vec<(u32, Vec<u32>)> {
+        if self.base_nodes.is_empty() && !self.has_relocations() {
+            return Vec::new();
+        }
         (0..self.node_bound())
-            .filter(|&slot| node_map[slot] != NO_INDEX)
+            .filter(|&slot| node_map.get_raw(slot) != NO_INDEX)
             .filter(|&slot| {
                 let run = self
                     .overlay(slot, direction)
@@ -496,9 +500,9 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
             .map(|slot| {
                 let run = self
                     .adjacent(Id::from_index(slot), direction)
-                    .map(|edge| edge_map[edge.index()])
+                    .map(|edge| edge_map.get_raw(edge.index()))
                     .collect();
-                (node_map[slot], run)
+                (node_map.get_raw(slot), run)
             })
             .collect()
     }
@@ -700,8 +704,8 @@ pub(super) fn compress<E, NT: IdTag>(
         Direction::Forward => edge.source.index(),
         Direction::Backward => edge.target.index(),
     };
-    let mut offsets = Vec::new();
-    let mut adjacency = Vec::new();
+    let mut offsets = Vec::with_capacity(nodes + 1);
+    let mut adjacency = Vec::with_capacity(edges.len());
     DenseFanout::group_into(
         nodes,
         || {

@@ -690,3 +690,154 @@ fn a_compacted_store_round_trips_through_serde() {
     );
     assert_eq!(decoded.node_count(), graph.node_count());
 }
+
+#[test]
+fn fast_path_compaction_matches_general_path_in_representation_csr_and_renumbering() {
+    use super::EdgeId;
+
+    let mut fast = Graph::<u32, u32>::with_capacity(6, 7);
+    let nodes: Vec<NodeId> = (0..6).map(|index| fast.add_node(index * 10)).collect();
+    let pairs = [(0, 1), (0, 2), (0, 1), (1, 3), (2, 2), (3, 4), (4, 0)];
+    let edges: Vec<EdgeId> = pairs
+        .iter()
+        .enumerate()
+        .map(|(edge_idx, &(src, dst))| {
+            fast.add_edge(
+                nodes[src],
+                nodes[dst],
+                u32::try_from(edge_idx).expect("small test index fits in u32"),
+            )
+        })
+        .collect();
+    let mut general = fast.clone();
+
+    let fast_renum = fast.compact(NodeOrder::Insertion);
+    let general_renum = general.compact(NodeOrder::Explicit(&nodes));
+
+    assert_eq!(fast, general);
+    assert_eq!(fast_renum, general_renum);
+    assert!(fast_renum.is_identity());
+    assert!(general_renum.is_identity());
+    for slot in 0..=nodes.len() {
+        let id = NodeId::from_index(slot);
+        assert_eq!(fast_renum.node(id), general_renum.node(id), "node {id}");
+    }
+    for slot in 0..=edges.len() {
+        let id = EdgeId::from_index(slot);
+        assert_eq!(fast_renum.edge(id), general_renum.edge(id), "edge {id}");
+    }
+    assert_eq!(
+        fast_renum.node_mappings().collect::<Vec<_>>(),
+        general_renum.node_mappings().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fast_renum.edge_mappings().collect::<Vec<_>>(),
+        general_renum.edge_mappings().collect::<Vec<_>>()
+    );
+
+    // Compacting an already-compacted store in insertion order is a no-op that
+    // preserves the exact representation and returns the identity mapping.
+    let second = fast.compact(NodeOrder::Insertion);
+    assert_eq!(fast, general);
+    assert_eq!(second, fast_renum);
+    assert!(second.is_identity());
+}
+
+#[test]
+fn identity_renumbering_composes_identically_with_identity_and_table_maps() {
+    use super::EdgeId;
+
+    let build = |count: u32| {
+        let mut graph = Graph::<u32, u32>::new();
+        let nodes: Vec<NodeId> = (0..count).map(|i| graph.add_node(i)).collect();
+        for pair in nodes.windows(2) {
+            graph.add_edge(pair[0], pair[1], pair[0].raw());
+        }
+        (graph, nodes)
+    };
+
+    // (Identity, Identity) when first_len <= second_len and when first_len > second_len.
+    let (mut g5, n5) = build(5);
+    let id5 = g5.compact(NodeOrder::Insertion);
+    let tbl5 = build(5).0.compact(NodeOrder::Explicit(&n5));
+
+    let (mut g3, n3) = build(3);
+    let id3 = g3.compact(NodeOrder::Insertion);
+    let tbl3 = build(3).0.compact(NodeOrder::Explicit(&n3));
+
+    for (name, mut left_id, mut left_tbl, right_id, right_tbl, slots) in [
+        (
+            "id3_then_id5",
+            id3.clone(),
+            tbl3.clone(),
+            id5.clone(),
+            tbl5.clone(),
+            6,
+        ),
+        (
+            "id5_then_id3",
+            id5.clone(),
+            tbl5.clone(),
+            id3.clone(),
+            tbl3.clone(),
+            6,
+        ),
+        (
+            "id5_then_tbl3",
+            id5.clone(),
+            tbl5.clone(),
+            tbl3.clone(),
+            tbl3.clone(),
+            6,
+        ),
+        (
+            "tbl5_then_id3",
+            tbl5.clone(),
+            tbl5.clone(),
+            id3.clone(),
+            tbl3.clone(),
+            6,
+        ),
+    ] {
+        left_id.compose(&right_id);
+        left_tbl.compose(&right_tbl);
+        assert_eq!(left_id, left_tbl, "case {name}");
+        assert_eq!(left_id.is_identity(), left_tbl.is_identity(), "case {name}");
+        for slot in 0..slots {
+            assert_eq!(
+                left_id.node(NodeId::from_index(slot)),
+                left_tbl.node(NodeId::from_index(slot)),
+                "case {name} node {slot}"
+            );
+            assert_eq!(
+                left_id.edge(EdgeId::from_index(slot)),
+                left_tbl.edge(EdgeId::from_index(slot)),
+                "case {name} edge {slot}"
+            );
+        }
+    }
+
+    // (Identity, Table with removal) and (Table with removal, Identity).
+    let (mut g_rem, n_rem) = build(5);
+    g_rem.remove_node(n_rem[1]);
+    let rem = g_rem.compact(NodeOrder::Insertion);
+
+    let mut id_then_rem = id5.clone();
+    id_then_rem.compose(&rem);
+    let mut tbl_then_rem = tbl5;
+    tbl_then_rem.compose(&rem);
+    assert_eq!(id_then_rem, tbl_then_rem);
+    assert_eq!(id_then_rem.node(n5[1]), None);
+    assert_eq!(id_then_rem.node(n5[2]), Some(NodeId::from_raw(1)));
+
+    let mut rem_then_id = rem.clone();
+    rem_then_id.compose(&id5);
+    let mut rem_then_tbl = rem;
+    rem_then_tbl.compose(&id3);
+    assert_eq!(rem_then_id.node(n5[4]), Some(NodeId::from_raw(3)));
+    assert_eq!(
+        rem_then_tbl.node(n5[4]),
+        None,
+        "slot 3 is outside id3's 0..3 domain"
+    );
+}

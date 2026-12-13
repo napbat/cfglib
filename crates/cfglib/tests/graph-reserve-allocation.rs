@@ -168,3 +168,40 @@ fn reserving_changes_nothing_a_reader_sees() {
     assert_eq!(empty, Graph::with_capacity(16, 64));
     assert!(empty.is_empty());
 }
+
+#[test]
+fn compacting_a_fresh_exact_capacity_store_allocates_only_the_csr_arrays() {
+    const NODES: usize = 256;
+    const EDGES: usize = 512;
+
+    let mut graph = Graph::<u32, u32>::with_capacity(NODES, EDGES);
+    let nodes: Vec<NodeId> = (0..NODES)
+        .map(|index| graph.add_node(u32::try_from(index).expect("small test index")))
+        .collect();
+    for edge in 0..EDGES {
+        let source = nodes[edge % NODES];
+        let target = nodes[(edge * 7 + 1) % NODES];
+        graph.add_edge(
+            source,
+            target,
+            u32::try_from(edge).expect("small test index"),
+        );
+    }
+
+    let (renumbering, allocations, bytes) = requests_during(|| graph.compact(NodeOrder::Insertion));
+    let expected_csr_bytes = 2 * ((NODES + 1) * size_of::<u32>() + EDGES * size_of::<u32>());
+    assert!(renumbering.is_identity());
+    assert!(graph.is_compact());
+    assert_eq!(
+        allocations, 4,
+        "only out_offsets, out_edges, in_offsets, and in_edges should allocate"
+    );
+    assert_eq!(bytes, expected_csr_bytes);
+
+    // A second insertion-order compaction on the already-compacted store
+    // allocates nothing.
+    let (second, allocations, bytes) = requests_during(|| graph.compact(NodeOrder::Insertion));
+    assert!(second.is_identity());
+    assert_eq!(allocations, 0);
+    assert_eq!(bytes, 0);
+}
