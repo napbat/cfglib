@@ -13,13 +13,13 @@ use core::mem;
 
 use crate::graph::view::Direction;
 
-use super::Graph;
 use super::adjacency::compress;
 use super::edge::EdgeRecord;
 use super::id::{Id, IdTag};
 use super::liveness::LiveSet;
 use super::node_order::NodeOrder;
-use super::renumbering::Renumbering;
+use super::renumbering::{AxisMap, Renumbering};
+use super::{Graph, empty_slice};
 use crate::identity::NO_INDEX;
 
 impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
@@ -127,30 +127,96 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
     /// ```
     pub fn compact(&mut self, order: NodeOrder<'_, NT>) -> Renumbering<NT, ET> {
         let reorders = !matches!(order, NodeOrder::Insertion);
+        // An already-compacted store with a built index needs no work in
+        // insertion order. An untouched empty store has empty `out_offsets`
+        // and still falls through so compaction gives it the canonical `[0]`
+        // offset table that distinguishes a compacted empty base.
+        if !reorders && self.is_compact() && !self.out_offsets.is_empty() {
+            self.delta_nodes = Vec::new();
+            self.delta_edges = Vec::new();
+            self.chains.reset();
+            self.relocations_clear();
+            return Renumbering::identity(self.base_nodes.len(), self.base_edges.len());
+        }
+        // Zero-copy fast path for a fresh delta with no base, no tombstones,
+        // no relocations, and no node reorder: move `delta_nodes` and
+        // `delta_edges` straight into the base and free the delta chains
+        // before building the CSR arrays.
+        if !reorders
+            && self.base_nodes.is_empty()
+            && self.base_edges.is_empty()
+            && !self.tombstoned_nodes()
+            && !self.tombstoned_edges()
+            && !self.has_relocations()
+        {
+            return self.compact_delta_in_place();
+        }
         let node_map = if reorders {
-            self.ordered_slots(order)
+            AxisMap::Table(self.ordered_slots(order))
+        } else if self.tombstoned_nodes() {
+            AxisMap::Table(surviving_slots(&self.live_nodes, self.node_bound()))
         } else {
-            surviving_slots(&self.live_nodes, self.node_bound())
+            AxisMap::Identity(self.node_bound())
         };
         self.rebuild(node_map, reorders)
+    }
+
+    /// Move a pure, un-tombstoned, un-relocated delta directly into the base
+    /// without allocating identity maps or copying payloads.
+    fn compact_delta_in_place(&mut self) -> Renumbering<NT, ET> {
+        self.clear_adjacency_storage();
+
+        let nodes = mem::take(&mut self.delta_nodes).into_boxed_slice();
+        let edges = mem::take(&mut self.delta_edges).into_boxed_slice();
+        let node_count = nodes.len();
+        let edge_count = edges.len();
+
+        let (out_offsets, out_edges) = compress(&edges, node_count, Direction::Forward);
+        let (in_offsets, in_edges) = compress(&edges, node_count, Direction::Backward);
+
+        self.base_nodes = nodes;
+        self.base_edges = edges;
+        self.out_offsets = out_offsets.into_boxed_slice();
+        self.out_edges = out_edges.into_boxed_slice();
+        self.in_offsets = in_offsets.into_boxed_slice();
+        self.in_edges = in_edges.into_boxed_slice();
+
+        Renumbering::identity(node_count, edge_count)
+    }
+
+    /// Drop every adjacency structure (delta chains, relocation overlays, and
+    /// old CSR columns) so new base allocations never overlap with them.
+    fn clear_adjacency_storage(&mut self) {
+        self.chains.reset();
+        self.relocations_clear();
+        self.out_offsets = empty_slice();
+        self.out_edges = empty_slice();
+        self.in_offsets = empty_slice();
+        self.in_edges = empty_slice();
     }
 
     /// Rebuild the base under `node_map`, which numbers every live node slot.
     /// Unless the map `reorders`, it must keep the slots' relative order,
     /// which saves placing the payloads one by one.
-    fn rebuild(&mut self, node_map: Vec<u32>, reorders: bool) -> Renumbering<NT, ET> {
+    fn rebuild(&mut self, node_map: AxisMap, reorders: bool) -> Renumbering<NT, ET> {
         // Edge numbers always keep slot order: that is what keeps edge
         // identity order meaning insertion order under any node order, and
         // what lets the counting passes below rebuild every run in order.
-        let edge_map = surviving_slots(&self.live_edges, self.edge_bound());
+        let edge_map = if self.tombstoned_edges() {
+            AxisMap::Table(surviving_slots(&self.live_edges, self.edge_bound()))
+        } else {
+            AxisMap::Identity(self.edge_bound())
+        };
         // The counting passes below place every run in identity order, so the
         // runs that read otherwise are taken now, while the old index is
         // still there to read them from.
         let reordered_out = self.reordered_adjacency(Direction::Forward, &node_map, &edge_map);
         let reordered_in = self.reordered_adjacency(Direction::Backward, &node_map, &edge_map);
-        let mut nodes = self.take_live_nodes(&node_map);
-        if reorders {
-            place(&mut nodes, &node_map);
+        self.clear_adjacency_storage();
+
+        let mut nodes = self.take_live_nodes();
+        if reorders && let Some(table) = node_map.as_table() {
+            place(&mut nodes, table);
         }
         let edges = self.take_live_edges(&node_map);
 
@@ -163,8 +229,6 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
         self.live_edge_count = edges.len();
         self.live_nodes.reset_all_live(nodes.len());
         self.live_edges.reset_all_live(edges.len());
-        self.chains.reset();
-        self.relocations_clear();
         self.base_nodes = nodes.into_boxed_slice();
         self.base_edges = edges.into_boxed_slice();
         self.out_offsets = out_offsets.into_boxed_slice();
@@ -172,35 +236,79 @@ impl<N, E, NT: IdTag, ET: IdTag> Graph<N, E, NT, ET> {
         self.in_offsets = in_offsets.into_boxed_slice();
         self.in_edges = in_edges.into_boxed_slice();
 
-        Renumbering::new(node_map, edge_map)
+        Renumbering::from_axes(node_map, edge_map)
     }
 
-    fn take_live_nodes(&mut self, node_map: &[u32]) -> Vec<N> {
+    fn take_live_nodes(&mut self) -> Vec<N> {
+        let tombstoned = self.tombstoned_nodes();
+        if self.base_nodes.is_empty() {
+            let mut nodes = mem::take(&mut self.delta_nodes);
+            if tombstoned {
+                retain_live(&mut nodes, &self.live_nodes);
+            }
+            return nodes;
+        }
+        if self.delta_nodes.is_empty() {
+            let mut nodes = Vec::from(mem::take(&mut self.base_nodes));
+            if tombstoned {
+                retain_live(&mut nodes, &self.live_nodes);
+            }
+            return nodes;
+        }
         let base = mem::take(&mut self.base_nodes);
         let delta = mem::take(&mut self.delta_nodes);
         let mut nodes = Vec::with_capacity(self.live_node_count);
         for (slot, payload) in Vec::from(base).into_iter().chain(delta).enumerate() {
-            if node_map[slot] != NO_INDEX {
+            if !tombstoned || self.live_nodes.is_live(slot) {
                 nodes.push(payload);
             }
         }
         nodes
     }
 
-    fn take_live_edges(&mut self, node_map: &[u32]) -> Vec<EdgeRecord<E, NT>> {
-        let base = mem::take(&mut self.base_edges);
-        let delta = mem::take(&mut self.delta_edges);
-        let mut edges = Vec::with_capacity(self.live_edge_count);
-        for (slot, mut record) in Vec::from(base).into_iter().chain(delta).enumerate() {
-            if !self.live_edges.is_live(slot) {
-                continue;
+    fn take_live_edges(&mut self, node_map: &AxisMap) -> Vec<EdgeRecord<E, NT>> {
+        let tombstoned = self.tombstoned_edges();
+        let mut edges = if self.base_edges.is_empty() {
+            let mut edges = mem::take(&mut self.delta_edges);
+            if tombstoned {
+                retain_live(&mut edges, &self.live_edges);
             }
-            record.source = remap_endpoint(node_map, record.source);
-            record.target = remap_endpoint(node_map, record.target);
-            edges.push(record);
+            edges
+        } else if self.delta_edges.is_empty() {
+            let mut edges = Vec::from(mem::take(&mut self.base_edges));
+            if tombstoned {
+                retain_live(&mut edges, &self.live_edges);
+            }
+            edges
+        } else {
+            let base = mem::take(&mut self.base_edges);
+            let delta = mem::take(&mut self.delta_edges);
+            let mut edges = Vec::with_capacity(self.live_edge_count);
+            for (slot, record) in Vec::from(base).into_iter().chain(delta).enumerate() {
+                if !tombstoned || self.live_edges.is_live(slot) {
+                    edges.push(record);
+                }
+            }
+            edges
+        };
+        if let Some(table) = node_map.as_table() {
+            for record in &mut edges {
+                record.source = remap_endpoint(table, record.source);
+                record.target = remap_endpoint(table, record.target);
+            }
         }
         edges
     }
+}
+
+/// Drop removed slots from `items` in place, keeping survivors in slot order.
+fn retain_live<T>(items: &mut Vec<T>, live: &LiveSet) {
+    let mut slot = 0;
+    items.retain(|_| {
+        let keep = live.is_live(slot);
+        slot += 1;
+        keep
+    });
 }
 
 /// The new dense number of every live slot, with [`NO_INDEX`] for the removed.

@@ -6,7 +6,123 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use super::id::{EdgeTag, Id, IdTag, NodeTag};
-use crate::identity::NO_INDEX;
+use crate::identity::{NO_INDEX, word};
+
+/// One axis of a [`Renumbering`]: either the identity over `0..len` (stored
+/// without allocating a table) or an explicit old-to-new map.
+#[derive(Debug, Clone)]
+pub(super) enum AxisMap {
+    /// Every slot in `0..len` kept its own number.
+    Identity(usize),
+    /// Per-slot new number, or [`NO_INDEX`] when the slot did not survive.
+    Table(Vec<u32>),
+}
+
+impl AxisMap {
+    /// Number of old slots covered by this axis.
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Identity(len) => *len,
+            Self::Table(table) => table.len(),
+        }
+    }
+
+    /// Borrow the explicit mapping table when this axis is not stored as the
+    /// identity.
+    pub(super) fn as_table(&self) -> Option<&[u32]> {
+        match self {
+            Self::Identity(_) => None,
+            Self::Table(table) => Some(table),
+        }
+    }
+
+    /// Raw new slot for `old`, or [`NO_INDEX`] when removed or out of range.
+    pub(super) fn get_raw(&self, old: usize) -> u32 {
+        match self {
+            Self::Identity(len) => {
+                if old < *len {
+                    word(old)
+                } else {
+                    NO_INDEX
+                }
+            }
+            Self::Table(table) => table.get(old).copied().unwrap_or(NO_INDEX),
+        }
+    }
+
+    fn translate<T: IdTag>(&self, old: usize) -> Option<Id<T>> {
+        match self {
+            Self::Identity(len) => (old < *len).then(|| Id::from_index(old)),
+            Self::Table(table) => {
+                let new = *table.get(old)?;
+                if new == NO_INDEX {
+                    return None;
+                }
+                Some(Id::from_raw(new))
+            }
+        }
+    }
+
+    fn is_identity(&self) -> bool {
+        match self {
+            Self::Identity(_) => true,
+            Self::Table(table) => is_identity_axis(table),
+        }
+    }
+
+    /// Chase every number of `self` through `next`, in place.
+    fn compose(&mut self, next: &Self) {
+        match (self, next) {
+            (this @ Self::Identity(_), Self::Identity(second_len)) => {
+                let Self::Identity(first_len) = *this else {
+                    unreachable!("matched Identity arm")
+                };
+                if first_len <= *second_len {
+                    return;
+                }
+                let mut table = Vec::with_capacity(first_len);
+                table.extend((0..*second_len).map(word));
+                table.resize(first_len, NO_INDEX);
+                *this = Self::Table(table);
+            }
+            (this @ Self::Identity(_), Self::Table(second)) => {
+                let Self::Identity(first_len) = *this else {
+                    unreachable!("matched Identity arm")
+                };
+                let shared = first_len.min(second.len());
+                let mut table = Vec::with_capacity(first_len);
+                table.extend_from_slice(&second[..shared]);
+                table.resize(first_len, NO_INDEX);
+                *this = Self::Table(table);
+            }
+            (Self::Table(first), Self::Identity(second_len)) => {
+                for number in first {
+                    if *number != NO_INDEX && (*number as usize) >= *second_len {
+                        *number = NO_INDEX;
+                    }
+                }
+            }
+            (Self::Table(first), Self::Table(second)) => {
+                compose_axis(first, second);
+            }
+        }
+    }
+}
+
+impl PartialEq for AxisMap {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Identity(left), Self::Identity(right)) => left == right,
+            (Self::Table(left), Self::Table(right)) => left == right,
+            (Self::Identity(len), Self::Table(table))
+            | (Self::Table(table), Self::Identity(len)) => {
+                table.len() == *len && is_identity_axis(table)
+            }
+        }
+    }
+}
+
+impl Eq for AxisMap {}
 
 /// Every old identity's replacement after one compaction.
 ///
@@ -27,18 +143,24 @@ use crate::identity::NO_INDEX;
 /// every lookup, and [`compose`](Self::compose), works the same for all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Renumbering<NT: IdTag = NodeTag, ET: IdTag = EdgeTag> {
-    nodes: Vec<u32>,
-    edges: Vec<u32>,
+    nodes: AxisMap,
+    edges: AxisMap,
     tags: PhantomData<fn() -> (NT, ET)>,
 }
 
 impl<NT: IdTag, ET: IdTag> Renumbering<NT, ET> {
-    pub(super) const fn new(nodes: Vec<u32>, edges: Vec<u32>) -> Self {
+    pub(super) const fn from_axes(nodes: AxisMap, edges: AxisMap) -> Self {
         Self {
             nodes,
             edges,
             tags: PhantomData,
         }
+    }
+
+    /// An identity renumbering over `0..nodes` and `0..edges`, allocating
+    /// nothing.
+    pub(super) const fn identity(nodes: usize, edges: usize) -> Self {
+        Self::from_axes(AxisMap::Identity(nodes), AxisMap::Identity(edges))
     }
 
     /// The new identity of an old node, or `None` when it did not survive.
@@ -47,13 +169,13 @@ impl<NT: IdTag, ET: IdTag> Renumbering<NT, ET> {
     /// it has no old numbering to translate.
     #[must_use]
     pub fn node(&self, old: Id<NT>) -> Option<Id<NT>> {
-        translate(&self.nodes, old.index())
+        self.nodes.translate(old.index())
     }
 
     /// The new identity of an old edge, or `None` when it did not survive.
     #[must_use]
     pub fn edge(&self, old: Id<ET>) -> Option<Id<ET>> {
-        translate(&self.edges, old.index())
+        self.edges.translate(old.index())
     }
 
     /// Fold `next`, which renumbered the result of this one, into this
@@ -76,8 +198,8 @@ impl<NT: IdTag, ET: IdTag> Renumbering<NT, ET> {
     /// assert_eq!(graph.node(renumbering.node(second).unwrap()), &"second");
     /// ```
     pub fn compose(&mut self, next: &Self) {
-        compose_axis(&mut self.nodes, &next.nodes);
-        compose_axis(&mut self.edges, &next.edges);
+        self.nodes.compose(&next.nodes);
+        self.edges.compose(&next.edges);
     }
 
     /// Every old node slot with its new identity, or `None` when it did not
@@ -103,20 +225,12 @@ impl<NT: IdTag, ET: IdTag> Renumbering<NT, ET> {
     /// also have kept its number.
     #[must_use]
     pub fn is_identity(&self) -> bool {
-        is_identity_axis(&self.nodes) && is_identity_axis(&self.edges)
+        self.nodes.is_identity() && self.edges.is_identity()
     }
 }
 
-fn translate<T: IdTag>(mapping: &[u32], old: usize) -> Option<Id<T>> {
-    let new = *mapping.get(old)?;
-    if new == NO_INDEX {
-        return None;
-    }
-    Some(Id::from_raw(new))
-}
-
-fn mappings<T: IdTag>(mapping: &[u32]) -> impl Iterator<Item = (Id<T>, Option<Id<T>>)> + '_ {
-    (0..mapping.len()).map(|old| (Id::from_index(old), translate(mapping, old)))
+fn mappings<T: IdTag>(mapping: &AxisMap) -> impl Iterator<Item = (Id<T>, Option<Id<T>>)> + '_ {
+    (0..mapping.len()).map(|old| (Id::from_index(old), mapping.translate(old)))
 }
 
 /// Chase every number of `first` through `second`, in place.

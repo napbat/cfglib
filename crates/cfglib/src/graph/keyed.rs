@@ -118,6 +118,9 @@ impl<K: Clone + Ord, N, E> KeyedGraph<K, N, E> {
     }
 
     fn renumber_keys(&mut self, renumbering: &Renumbering) {
+        if renumbering.is_identity() {
+            return;
+        }
         // Every key names a live node and compaction keeps every live node,
         // so nothing is dropped here; a key that named a removed node could
         // not be renumbered, and has no node to name.
