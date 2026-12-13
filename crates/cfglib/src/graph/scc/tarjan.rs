@@ -111,10 +111,10 @@ struct Frame {
     node: u32,
     /// Where the node's successors start in the arena; the pop truncates to
     /// it.
-    start: usize,
+    start: u32,
     /// The next successor to examine, as an arena index. The top frame's
     /// successors run to the arena's end.
-    cursor: usize,
+    cursor: u32,
     /// Whether no successor has yet shown the node a lower index, so it is
     /// still the root of its component.
     root: bool,
@@ -225,7 +225,7 @@ fn run_tarjan<G: GraphView>(
         while let Some(frame) = frames.last_mut() {
             let node = frame.node;
             let node_slot = slot(node);
-            if let Some(&successor) = arena.get(frame.cursor) {
+            if let Some(&successor) = arena.get(slot(frame.cursor)) {
                 frame.cursor += 1;
                 // A node seen before lowers this node's word to its own
                 // when that is lower: a node still waiting, which this one
@@ -248,7 +248,7 @@ fn run_tarjan<G: GraphView>(
             }
 
             let Some(finished) = frames.pop() else { break };
-            arena.truncate(finished.start);
+            arena.truncate(slot(finished.start));
             if finished.root {
                 // The root has the component's lowest index. Its members
                 // are the waiting nodes that hold an index no lower; they
@@ -292,7 +292,7 @@ fn run_tarjan<G: GraphView>(
 /// Open `node`: push its frame, with its successors on the arena's tail.
 #[inline]
 fn enter<G: GraphView>(graph: &G, node: G::NodeId, arena: &mut Vec<u32>, frames: &mut Vec<Frame>) {
-    let start = arena.len();
+    let start = word(arena.len());
     arena.extend(
         graph
             .successors(node)

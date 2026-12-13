@@ -9,6 +9,7 @@ use super::Steps;
 use crate::graph::epoch::EpochMarks;
 use crate::graph::search::Visit;
 use crate::graph::view::GraphView;
+use crate::identity::{slot, word};
 
 /// Where a node stands in a depth-first walk when a step reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +136,7 @@ impl DepthFirstMarks for PathMarks<'_> {
 pub(crate) struct Frame<N> {
     node: N,
     /// Where this frame's pending steps start in the arena.
-    start: usize,
+    start: u32,
 }
 
 /// The buffers of a [`depth_first_core`] walk: the frame stack and the arena
@@ -260,7 +261,10 @@ where
                     let start = arena.len();
                     arena.extend(steps.steps(graph, node));
                     arena[start..].reverse();
-                    Some(Frame { node, start })
+                    Some(Frame {
+                        node,
+                        start: word(start),
+                    })
                 }
             }
         }};
@@ -277,7 +281,7 @@ where
         // The depth of a child is the number of frames above the seed, plus
         // one.
         loop {
-            if arena.len() > top.start {
+            if arena.len() > slot(top.start) {
                 let Some(out) = arena.pop() else { break };
                 let to = steps.target(graph, out);
                 match marks.mark(S::index(to)) {
