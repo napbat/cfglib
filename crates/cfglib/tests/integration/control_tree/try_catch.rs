@@ -56,6 +56,7 @@ fn region_with_a_catch_handler_becomes_a_try_catch_node() {
             try_body,
             handlers,
             finally_body,
+            ..
         },
         ControlNode::Return(tail),
     ] = top_level(&tree)[..]
@@ -101,6 +102,7 @@ fn catch_and_finally_share_one_region_and_the_cleanup_runs_after_both() {
         try_body,
         handlers,
         finally_body,
+        ..
     } = first_try(&tree)
     else {
         unreachable!("first_try returns a try/catch");

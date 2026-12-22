@@ -482,6 +482,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             .filter(|&next| !(self.is_visited(next) && body_transfers && arms.all_transfer));
         let try_nodes = core::mem::take(&mut build.try_nodes);
         let node = ControlNode::TryCatch {
+            entry: build.block,
             try_body: self.tables.seal(try_nodes),
             handlers: self.tables.push_handlers(arms.handlers),
             finally_body: self.tables.seal(arms.finally_nodes),

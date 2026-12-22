@@ -4,7 +4,7 @@
 use cfglib::{ControlNode, DominatorTree, EdgeKind, GotoReason, LoopForest, is_reducible};
 
 use crate::control_tree::builders::{Flow, irreducible_pair, pseudocode};
-use crate::control_tree::oracles::{structure_and_check, structure_and_check_dangling};
+use crate::control_tree::oracles::structure_and_check;
 use crate::control_tree::tree_shape::{
     assert_children_precede_parents, goto_targets_in_tree, label_blocks_in_tree, nodes_where,
 };
@@ -183,12 +183,12 @@ fn jump_to_exclusively_owned_code_continues_in_sequence_without_a_goto() {
 }
 
 #[test]
-fn goto_to_an_empty_block_has_no_node_to_label_and_is_reported_unresolved() {
+fn goto_to_an_empty_block_names_the_code_that_the_block_leads_to() {
     // start -> landing | h, h -> landing | return, and a tagged back edge
     // landing -> h, with `landing` empty: the loop {h, landing} has two
-    // entries, and the entry reaches the empty block first. The loop's own
-    // way into it is a goto to code without a node to carry its label, so
-    // the report says the goto dangles.
+    // entries, and the entry reaches the empty block first. No node stands
+    // for that block, so the loop's own way into it is a goto to `h`, where
+    // its one edge leads.
     let mut flow = Flow::starting_with("start");
     let landing = flow.empty();
     let h = flow.stmt("i < n");
@@ -197,13 +197,13 @@ fn goto_to_an_empty_block_has_no_node_to_label_and_is_reported_unresolved() {
     flow.branch(h, landing, tail);
     flow.edge(landing, h, EdgeKind::Back);
 
-    let tree = structure_and_check_dangling(&flow.cfg);
+    let tree = structure_and_check(&flow.cfg);
     let report = tree.report();
 
     assert!(!report.is_fully_structured());
-    assert!(goto_targets_in_tree(&tree).contains(&landing), "{tree:?}");
-    assert_eq!(report.unresolved_labels, [landing]);
-    assert!(!label_blocks_in_tree(&tree).contains(&landing));
+    assert_eq!(goto_targets_in_tree(&tree), [h, h], "{tree:?}");
+    assert_eq!(report.unresolved_labels, []);
+    assert_eq!(label_blocks_in_tree(&tree), [h]);
 }
 
 #[test]

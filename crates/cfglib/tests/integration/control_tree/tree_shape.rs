@@ -65,6 +65,7 @@ pub fn assert_exception_edges_are_expressed_by_nesting<I, E>(cfg: &Cfg<I, E>, tr
             try_body,
             handlers,
             finally_body,
+            ..
         } = *tree.node(id)
         {
             let mut entered: BTreeSet<BlockId> = tree

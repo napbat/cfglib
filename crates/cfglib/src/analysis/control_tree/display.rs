@@ -282,6 +282,7 @@ impl<F: FnMut(&mut dyn fmt::Write, ProgramPoint) -> fmt::Result> Printer<'_, F> 
                 try_body,
                 handlers,
                 finally_body,
+                ..
             } => {
                 out.indent()?;
                 out.write_str("try")?;

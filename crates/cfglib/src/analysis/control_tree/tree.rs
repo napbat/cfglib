@@ -1,12 +1,14 @@
 //! The flat arena that stores a control tree.
 
 extern crate alloc;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::node::{
     BlockSpan, CatchHandler, ControlBody, ControlNode, ControlNodeId, ControlRun, SwitchCase,
 };
 use super::report::StructuringReport;
+use crate::block::BlockId;
 use crate::edge::EdgeId;
 
 /// One table of runs: elements are appended in runs and never moved.
@@ -79,6 +81,22 @@ impl Tables {
 
     pub(super) fn node(&self, id: ControlNodeId) -> &ControlNode {
         &self.nodes[id.index()]
+    }
+
+    /// Every node allocated so far.
+    pub(super) fn nodes(&self) -> &[ControlNode] {
+        &self.nodes
+    }
+
+    /// Point each goto to the block that `targets` maps its target to.
+    pub(super) fn retarget_gotos(&mut self, targets: &BTreeMap<BlockId, BlockId>) {
+        for node in &mut self.nodes {
+            if let ControlNode::Goto { target } = node
+                && let Some(&next) = targets.get(target)
+            {
+                *target = next;
+            }
+        }
     }
 
     pub(super) fn push_node(&mut self, node: ControlNode) -> ControlNodeId {
@@ -406,6 +424,7 @@ impl ChildBodies<'_> {
                 try_body,
                 handlers,
                 finally_body,
+                ..
             } => {
                 let handlers = self.tables.handlers(handlers);
                 match index {
