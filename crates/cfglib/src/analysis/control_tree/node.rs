@@ -360,7 +360,9 @@ pub enum ControlNode {
     /// A goto label wraps the node that runs its block, and the goto
     /// transfers to the start of that node. When that node starts a `try`
     /// body, the label wraps the outermost such `try` instead: a jump may not
-    /// enter a `try` body, and entering the `try` runs that node first. A
+    /// enter a `try` body, and entering the `try` runs that node first. The
+    /// label names the entry of the `try` when its body starts with no node
+    /// that runs a block. A
     /// handler that resumes at the code its `try` starts with, as an SEH
     /// filter that continues execution at the faulting instruction does,
     /// jumps back to the `try`. A loop label wraps exactly the
@@ -455,6 +457,9 @@ pub enum ControlNode {
 
     /// A try region with catch, filter, fault, and/or finally handlers.
     TryCatch {
+        /// The first protected block, at which flow enters the `try`. The
+        /// body holds no node for it when it has no instructions.
+        entry: BlockId,
         /// The protected body (try block).
         try_body: ControlBody,
         /// Handler arms.

@@ -159,6 +159,7 @@ impl<T: Fn(BlockId) -> bool> Reader<'_, T> {
                 try_body,
                 handlers,
                 finally_body,
+                ..
             } => {
                 // The graph enters a handler through exception edges only.
                 // The protected body and each handler complete into a

@@ -5,11 +5,11 @@
 //! into unstructured fallbacks for transfers that resolved structurally.
 
 extern crate alloc;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::super::node::{ControlBody, ControlNode, ControlNodeId};
-use super::Structurer;
+use super::{Structurer, sole_flow_successor};
 use crate::block::BlockId;
 
 /// The block whose emission this node anchors, when it has one.
@@ -37,6 +37,69 @@ enum Step {
 }
 
 impl<I, E> Structurer<'_, I, E> {
+    /// Point each goto to a block without code at the block whose node runs
+    /// next on the flow from it, so that a label can name the target.
+    ///
+    /// Such a block emits no node: a jump that ends a loop's body, a block
+    /// that only jumps on, the entry of a `try` whose code starts later. It
+    /// raises nothing and leaves by one edge, so a transfer into it is a
+    /// transfer to where that edge leads. A goto to the entry of a `try`
+    /// enters the `try`, whose label names the first node of its body or,
+    /// without one, the entry ([`label_anchor`](Self::label_anchor)).
+    pub(super) fn settle_goto_targets(&mut self) {
+        let pending: Vec<BlockId> = self
+            .goto_targets
+            .difference(&self.labeled_blocks)
+            .copied()
+            .filter(|&block| self.instruction_count(block) == 0)
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut anchored: BTreeSet<BlockId> = self.labeled_blocks.clone();
+        let mut entered: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+        for &node in self.tables.nodes() {
+            let Some(block) = self.label_anchor(node) else {
+                continue;
+            };
+            anchored.insert(block);
+            if let ControlNode::TryCatch { entry, .. } = node {
+                entered.insert(entry, block);
+            }
+        }
+        let mut settled: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+        for target in pending {
+            let mut current = target;
+            for _ in 0..self.cfg.block_bound() {
+                if anchored.contains(&current) {
+                    settled.insert(target, current);
+                    break;
+                }
+                current = match (
+                    entered.get(&current),
+                    sole_flow_successor(self.cfg, current).0,
+                ) {
+                    (Some(&first), _) => first,
+                    (None, Some(next)) if self.instruction_count(current) == 0 => next,
+                    _ => break,
+                };
+            }
+        }
+        settled.retain(|from, to| from != to);
+        if settled.is_empty() {
+            return;
+        }
+        self.tables.retarget_gotos(&settled);
+        for goto in &mut self.report.gotos {
+            goto.target = settled.get(&goto.target).copied().unwrap_or(goto.target);
+        }
+        self.goto_targets = self
+            .goto_targets
+            .iter()
+            .map(|target| settled.get(target).copied().unwrap_or(*target))
+            .collect();
+    }
+
     /// Wrap the emission of every block in `pending` with its label, removing
     /// each target as it is anchored. Targets that remain afterwards have no
     /// structured anchor — dangling gotos the caller reports.
@@ -108,21 +171,27 @@ impl<I, E> Structurer<'_, I, E> {
     /// the `try`s, sequences and labeled blocks that start with it. Entering
     /// a `try` runs that statement first, and a jump may not enter the
     /// body, so its label goes before the `try`. The outermost `try` claims
-    /// it, as the walk visits a node before its children.
+    /// it, as the walk visits a node before its children. A `try` whose body
+    /// starts with no node that runs a block has the label of its entry.
     fn label_anchor(&self, node: ControlNode) -> Option<BlockId> {
-        let ControlNode::TryCatch { try_body, .. } = node else {
+        let ControlNode::TryCatch {
+            entry, try_body, ..
+        } = node
+        else {
             return anchor(&node);
         };
         let mut body = try_body;
         loop {
-            let &first = self.tables.body(body).first()?;
+            let Some(&first) = self.tables.body(body).first() else {
+                return Some(entry);
+            };
             match *self.tables.node(first) {
                 ControlNode::TryCatch {
                     try_body: inner, ..
                 }
                 | ControlNode::Sequence(inner)
                 | ControlNode::Labeled { body: inner, .. } => body = inner,
-                other => return anchor(&other),
+                other => return anchor(&other).or(Some(entry)),
             }
         }
     }

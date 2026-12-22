@@ -59,14 +59,6 @@ pub fn structure_and_check_shape_only(
     run_checks(cfg, covered, false)
 }
 
-/// [`structure_and_check`] for a graph with a dangling goto: the goto's target
-/// holds nothing the tree can follow, so the flow beyond it is not implied.
-pub fn structure_and_check_dangling(cfg: &Cfg<&'static str>) -> ControlTree {
-    let tree = run_checks(cfg, &reachable_blocks(cfg), false);
-    assert_ne!(tree.report().unresolved_labels, []);
-    tree
-}
-
 /// [`structure_and_check_covering`] for a graph whose covered blocks are the
 /// ones the entry reaches, and whose loops are the natural loops a dominator
 /// tree proves, honoring explicit `Back` tags as the structurer does: the tree

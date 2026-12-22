@@ -99,6 +99,7 @@ fn find_try_catch(
             try_body,
             handlers,
             finally_body,
+            ..
         } => Some((try_body, handlers, finally_body)),
         _ => None,
     })

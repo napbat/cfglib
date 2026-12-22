@@ -4,9 +4,11 @@
 extern crate alloc;
 use alloc::vec;
 
+use super::semantics::assert_runs_alike;
 use super::{
     body_contains_block, body_subtree, contains_block, find_try_catch, has_node_kind, pseudocode,
 };
+use crate::block::BlockId;
 use crate::cfg::Cfg;
 use crate::edge::EdgeKind;
 use crate::region::{Handler, HandlerBody, HandlerKind, Region};
@@ -325,6 +327,144 @@ fn a_handler_that_resumes_at_the_start_of_its_try_jumps_to_the_try() {
         }),
         "the label of the faulting code wraps the try: {text}"
     );
+}
+
+#[test]
+fn two_filters_that_share_a_retry_jump_find_the_label_of_the_retried_code() {
+    // `again: __try { r = *p; } __except (filter()) { goto again; } return r;`
+    // as compiled code has it: the load and the store of `r` raise into one
+    // filter each, and both filters reach one block that only jumps to
+    // `again`. That block emits no node, so a goto to it names the code that
+    // it leads to. The region of the store also holds the `return`. `code`
+    // tells whether `again` holds code before the `__try`.
+    for code in [false, true] {
+        let mut cfg: Cfg<MockInst> = Cfg::new();
+        let [
+            again,
+            load,
+            store,
+            end,
+            retry,
+            pad_1,
+            pad_2,
+            search_1,
+            search_2,
+        ] = core::array::from_fn(|_| cfg.new_block());
+        for (block, name) in [
+            (cfg.entry(), "start"),
+            (load, "load"),
+            (store, "store"),
+            (end, "end"),
+            (pad_1, "filter_1"),
+            (pad_2, "filter_2"),
+            (search_1, "search_1"),
+            (search_2, "search_2"),
+        ] {
+            cfg.block_mut(block).push(ff(name));
+        }
+        if code {
+            cfg.block_mut(again).push(ff("again"));
+        }
+        cfg.add_edge(cfg.entry(), again, EdgeKind::Fallthrough);
+        cfg.add_edge(again, load, EdgeKind::Fallthrough);
+        cfg.add_edge(load, store, EdgeKind::Fallthrough);
+        cfg.add_edge(store, end, EdgeKind::Fallthrough);
+        cfg.add_edge(retry, again, EdgeKind::Jump);
+        for (raises, protected, pad, search) in [
+            (load, vec![load], pad_1, search_1),
+            (store, vec![store, end], pad_2, search_2),
+        ] {
+            cfg.add_edge(raises, pad, EdgeKind::ExceptionUnwind);
+            cfg.add_edge(pad, retry, EdgeKind::SwitchCase);
+            cfg.add_edge(pad, raises, EdgeKind::SwitchCase);
+            cfg.add_edge(pad, search, EdgeKind::SwitchCase);
+            cfg.add_region(Region {
+                protected_blocks: protected.into_iter().collect(),
+                handlers: vec![Handler {
+                    entry: pad,
+                    body: HandlerBody::known([pad, search]),
+                    kind: HandlerKind::Catch,
+                }],
+                parent: None,
+            })
+            .unwrap();
+        }
+
+        let tree = ControlTree::compute(&cfg);
+        let text = pseudocode(&cfg, &tree);
+        let report = tree.report();
+        assert_eq!(report.unresolved_labels, [], "code {code}: {text}");
+        assert_runs_alike(&cfg, &tree, report, "two filters that share a retry jump");
+    }
+}
+
+/// `try { a; if x goto entry; } b; entry: try { later } end`, where no region
+/// protects `b`: the entry of the second region holds no code, so no node of
+/// its body stands for it. `code` tells whether `later` holds code.
+fn a_region_entered_at_a_block_without_code(code: bool) -> (Cfg<MockInst>, BlockId, BlockId) {
+    let mut cfg: Cfg<MockInst> = Cfg::new();
+    let [b, entry, later, end, pad_1, pad_2] = core::array::from_fn(|_| cfg.new_block());
+    for (block, name) in [
+        (cfg.entry(), "a"),
+        (b, "b"),
+        (end, "end"),
+        (pad_1, "caught_1"),
+        (pad_2, "caught_2"),
+    ] {
+        cfg.block_mut(block).push(ff(name));
+    }
+    if code {
+        cfg.block_mut(later).push(ff("later"));
+    }
+    cfg.add_edge(cfg.entry(), entry, EdgeKind::ConditionalTrue);
+    cfg.add_edge(cfg.entry(), b, EdgeKind::ConditionalFalse);
+    cfg.add_edge(b, entry, EdgeKind::Jump);
+    cfg.add_edge(entry, later, EdgeKind::Jump);
+    cfg.add_edge(later, end, EdgeKind::Jump);
+    for (protected, pad) in [(vec![cfg.entry()], pad_1), (vec![entry, later], pad_2)] {
+        for &block in &protected {
+            cfg.add_edge(block, pad, EdgeKind::ExceptionUnwind);
+        }
+        cfg.add_region(Region {
+            protected_blocks: protected.into_iter().collect(),
+            handlers: vec![Handler {
+                entry: pad,
+                body: HandlerBody::known([pad]),
+                kind: HandlerKind::Catch,
+            }],
+            parent: None,
+        })
+        .unwrap();
+    }
+    (cfg, entry, later)
+}
+
+#[test]
+fn a_goto_to_a_try_whose_entry_holds_no_code_finds_the_label_of_the_try() {
+    // `b` may not lie in the first `try`, so a goto reaches it, and it leaves
+    // for the second `try` by another. The entry there emits no node: the
+    // label of the `try` names the first node of its body, or the entry when
+    // no block has code.
+    for code in [true, false] {
+        let (cfg, entry, later) = a_region_entered_at_a_block_without_code(code);
+        let tree = ControlTree::compute(&cfg);
+        let text = pseudocode(&cfg, &tree);
+        let report = tree.report();
+        assert_eq!(report.unresolved_labels, [], "{text}");
+        let named = if code { later } else { entry };
+        assert!(
+            report.gotos.iter().any(|goto| goto.target == named),
+            "{report:?} {text}"
+        );
+        assert!(
+            tree.preorder().any(|id| matches!(*tree.node(id),
+                ControlNode::Label { block, body } if block == named
+                    && matches!(tree.body(body), &[only]
+                        if matches!(tree.node(only), ControlNode::TryCatch { .. })))),
+            "the label wraps the try: {text}"
+        );
+        assert_runs_alike(&cfg, &tree, report, "a try entered at a block without code");
+    }
 }
 
 #[test]

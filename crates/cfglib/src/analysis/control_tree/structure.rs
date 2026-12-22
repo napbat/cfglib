@@ -616,10 +616,14 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             }
         }
 
+        // A goto to a block that emitted nothing goes to the code that the
+        // flow from it leads to.
+        let root_body = self.tables.seal(body);
+        self.settle_goto_targets();
+
         // Exact labeling: wrap the emission of every goto target that has no
         // label yet; whatever cannot be anchored is a dangling goto worth
         // reporting.
-        let root_body = self.tables.seal(body);
         let mut pending_labels: BTreeSet<BlockId> = self
             .goto_targets
             .difference(&self.labeled_blocks)

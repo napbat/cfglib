@@ -216,6 +216,7 @@ fn child_bodies_follow_the_documented_order_for_every_node_kind() {
                     try_body,
                     handlers,
                     finally_body,
+                    ..
                 } => [try_body]
                     .into_iter()
                     .chain(tree.handlers(handlers).iter().map(|handler| handler.body))
