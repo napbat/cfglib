@@ -184,8 +184,10 @@ pub enum StmtShape<'a, D: Dialect, S, E> {
         values: &'a [E],
     },
 
-    /// A labeled statement group: the target of [`Goto`](Self::Goto) and of a
-    /// labeled [`Break`](Self::Break) or [`Continue`](Self::Continue).
+    /// A labeled statement group: the target of [`Goto`](Self::Goto), of a
+    /// labeled [`Break`](Self::Break) or [`Continue`](Self::Continue), and
+    /// of the runtime when its label is one of the
+    /// [`runtime_entries`](super::FunctionView::runtime_entries).
     ///
     /// A group whose body is exactly one loop statement labels that loop.
     /// Every other group labels a block, which a `break` or `goto` can

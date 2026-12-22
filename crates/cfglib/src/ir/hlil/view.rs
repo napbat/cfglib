@@ -102,4 +102,11 @@ pub trait FunctionView<D: Dialect> {
 
     /// Returns the return types in result order. Empty for no return value.
     fn returns(&self) -> &[D::Type];
+
+    /// Iterates over the labels of the labeled statements that the runtime
+    /// enters from outside the statements, as it enters the handler of an
+    /// exception region that no `try` holds. No statement states that
+    /// transfer, so the code of such a label is live though no `goto` names
+    /// it.
+    fn runtime_entries(&self) -> impl Iterator<Item = &str> + '_;
 }

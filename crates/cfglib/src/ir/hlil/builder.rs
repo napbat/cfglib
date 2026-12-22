@@ -29,6 +29,8 @@ use super::view::FunctionView;
 ///   the `default_body` argument of [`switch`](Self::switch).
 /// - [`declare_variable`](Self::declare_variable) comes before the first call
 ///   that names the variable it returns.
+/// - The label of a [`runtime_entry`](Self::runtime_entry) names a
+///   [`labeled`](Self::labeled) statement of the function.
 ///
 /// The consumer checks the contract when the function is sealed and reports a
 /// violation through [`Self::Error`]. A structural verification in
@@ -124,6 +126,12 @@ pub trait FunctionBuilder<D: Dialect> {
 
     /// Adds a transfer to the labeled statement that `label` names.
     fn goto(&mut self, label: &str) -> Self::Stmt;
+
+    /// States that the runtime enters the labeled statement that `label`
+    /// names from outside the statements, as it enters the handler of an
+    /// exception region that no `try` holds
+    /// ([`FunctionView::runtime_entries`]).
+    fn runtime_entry(&mut self, label: &str);
 
     /// Adds a protected region. `finally_body` is empty for no `finally`.
     fn try_(
