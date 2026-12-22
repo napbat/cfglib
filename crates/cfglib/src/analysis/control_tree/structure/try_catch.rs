@@ -299,14 +299,18 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     }
 
     /// Pick the try region anchored at `block`, if a structurable one exists,
-    /// and return the frame that lifts it.
+    /// and return it with the frame that lifts it.
     ///
     /// Among the regions anchored at `block` (outermost first), the first with
     /// complete handler extents and a single entry is structured; the others
     /// remain ordinary control flow. Bounds intersect with the enclosing
     /// `allowed`, so a nested region never escapes the extent it was entered
     /// under.
-    pub(super) fn select_try(&mut self, block: BlockId, allowed: &Bound) -> Option<Frame<'cfg>> {
+    pub(super) fn select_try(
+        &mut self,
+        block: BlockId,
+        allowed: &Bound,
+    ) -> Option<(&'cfg Region, Frame<'cfg>)> {
         let cfg = self.cfg;
         let candidates = self.anchors.get(&block)?;
         let (id, region, handler_bodies) = candidates
@@ -341,7 +345,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         let body_end = entered_finally(cfg, region).or(continuation);
 
         let try_bound = Bound::Set(Rc::new(allowed.blocks_within(&region.protected_blocks)));
-        Some(Frame::Try(Box::new(TryBuild {
+        let frame = Frame::Try(Box::new(TryBuild {
             id,
             region,
             handler_bodies,
@@ -352,7 +356,8 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             try_bound,
             try_nodes: Vec::new(),
             awaiting: TryWait::Nothing,
-        })))
+        }));
+        Some((region, frame))
     }
 
     pub(super) fn step_try(
@@ -361,7 +366,10 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         returned: Returned,
     ) -> Next<'cfg> {
         match core::mem::replace(&mut build.awaiting, TryWait::Nothing) {
-            TryWait::Nothing => self.start_try_body(build),
+            TryWait::Nothing => {
+                self.open_try_bodies += 1;
+                self.start_try_body(build)
+            }
             TryWait::Inner | TryWait::Anchor => {
                 let next = returned.append_to(&mut build.try_nodes);
                 self.continue_try_body(build, next)
@@ -385,7 +393,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// is itself a branch, dispatch, or loop header keeps its structure.
     fn start_try_body(&mut self, build: &mut TryBuild<'cfg>) -> Next<'cfg> {
         let bound = build.try_bound.clone();
-        if let Some(inner) = self.select_try(build.block, &bound) {
+        if let Some((_, inner)) = self.select_try(build.block, &bound) {
             build.awaiting = TryWait::Inner;
             return Next::Call(inner);
         }
@@ -440,6 +448,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 )));
             }
         }
+        self.open_try_bodies -= 1;
         build.awaiting = TryWait::Handlers;
         Next::Call(Frame::Handlers(Box::new(Handlers {
             id: build.id,

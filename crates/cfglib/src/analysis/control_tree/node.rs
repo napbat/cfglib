@@ -358,7 +358,12 @@ pub enum ControlNode {
     /// multi-level `break` or `continue` of a loop.
     ///
     /// A goto label wraps the node that runs its block, and the goto
-    /// transfers to the start of that node. A loop label wraps exactly the
+    /// transfers to the start of that node. When that node starts a `try`
+    /// body, the label wraps the outermost such `try` instead: a jump may not
+    /// enter a `try` body, and entering the `try` runs that node first. A
+    /// handler that resumes at the code its `try` starts with, as an SEH
+    /// filter that continues execution at the faulting instruction does,
+    /// jumps back to the `try`. A loop label wraps exactly the
     /// loop whose header it names. A merge node that forward transfers reach
     /// from several arms has a [`ControlNode::Labeled`] block instead.
     Label {

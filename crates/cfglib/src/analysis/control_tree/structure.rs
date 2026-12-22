@@ -159,6 +159,11 @@ struct Structurer<'cfg, I, E> {
     /// no branch: a walk that ends there goes on where the construct around
     /// it does, since which successor a run takes is the dialect's to know.
     silent_ends: u32,
+    /// How many `try` bodies the frames being lifted lie in. Code that no
+    /// region names is protected by none, so while a body is open the walk
+    /// never inlines it there: the `try` would claim that its exceptions are
+    /// caught.
+    open_try_bodies: u32,
     /// Where the arms of a branch beside a diverging arm rejoin, for the
     /// last stop that needed it.
     rejoins: rejoin::Rejoins,
@@ -200,11 +205,16 @@ impl ControlTree {
     /// guess which blocks belong inside a handler, and does not show protected
     /// code outside the `try` that raises into its handler.
     ///
-    /// A `try` body holds the protected code of its region. It may also hold
-    /// code that no region names and only the protected body reaches, as a
-    /// source `try { ...; return x; }` holds the `return` that an exception
-    /// table leaves out, but never code that another region protects or
-    /// handles: that code stays outside, behind a goto.
+    /// A `try` body holds the protected code of its region and nothing else:
+    /// code that no region protects may raise what the handlers do not catch,
+    /// so a `try` around it would claim that they do. Code the protected body
+    /// leads to that no region names follows the `try` when it is where the
+    /// region resumes or a merge node of a protected block, as code a loop
+    /// leads to follows the loop, and is otherwise reached by a goto. A
+    /// frontend whose exception table leaves out code that cannot raise, such
+    /// as the `return` of a source `try { ...; return x; }`, states that code
+    /// as protected to keep it in the `try`. Code that another region
+    /// protects or handles stays outside too, behind a goto.
     /// **No owned code is ever dropped** (see below): a transfer refused at a
     /// structural boundary becomes an explicit [`ControlNode::Goto`], and
     /// every owned block the structured walk did not emit (refused targets,
@@ -563,6 +573,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             handler_claims: claims.handlers,
             unemitted_targets: BTreeSet::new(),
             silent_ends: 0,
+            open_try_bodies: 0,
             rejoins: rejoin::Rejoins::default(),
             report: StructuringReport::default(),
             tables: Tables::new(),
