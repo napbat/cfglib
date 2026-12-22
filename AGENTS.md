@@ -265,12 +265,12 @@ the tests, a build, one workload and its allocations.
 ## Allocation gates
 
 `mise run ci` runs `mise run heapguard`, which needs `cargo-heapguard`
-([napbat/heapguard](https://github.com/napbat/heapguard)). It is a required tool, and mise does
-not install it. Clone napbat/heapguard beside this checkout and run its `install.ps1`
+([kyle-elliott/heapguard](https://github.com/kyle-elliott/heapguard)). It is a required tool, and mise does
+not install it. Clone kyle-elliott/heapguard beside this checkout and run its `install.ps1`
 (`install.sh` on Linux and macOS). The script installs the nightly that heapguard pins, with
 `rustc-dev` and `llvm-tools-preview`, installs `dylint-link` when it is missing, and builds and
 installs `cargo-heapguard`, the lint library and the Dylint driver of that nightly. After a pull
-of napbat/heapguard, run the script again. `cargo-heapguard` runs the toolchain of its lint
+of kyle-elliott/heapguard, run the script again. `cargo-heapguard` runs the toolchain of its lint
 library, whatever toolchain mise sets in `RUSTUP_TOOLCHAIN`.
 
 The task gates the worklists, bit sets, epoch marks, edge chains, flow augmentation and
