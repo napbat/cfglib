@@ -26,6 +26,7 @@
 //! tree.
 
 extern crate alloc;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use super::super::node::ControlNode;
@@ -52,15 +53,18 @@ pub(super) enum MergeLabel {
 
 /// Which merge nodes a construct places after itself.
 #[derive(Clone, Copy)]
-pub(super) enum Merges {
+pub(super) enum Merges<'r> {
     /// Every merge node of the block that the walk may emit.
     All,
     /// Those outside a loop: the loop at a header places its own inside its
     /// body.
     OutsideLoop(LoopId),
-    /// Those no exception region names: a `try` places the protected ones
-    /// inside its body.
-    Unclaimed,
+    /// Those of the protected blocks of a `try` (its anchor and the blocks
+    /// of its body) that no exception region names: the body may not hold
+    /// code that no region protects, so the code that its constructs join
+    /// at follows the `try`, as the code after a loop follows the loop. The
+    /// `try` places the protected ones inside its body.
+    AfterTry(&'r BTreeSet<BlockId>),
 }
 
 /// A construct and the merge nodes its block places: the frame that lifts
@@ -288,7 +292,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         block: BlockId,
         allowed: &Bound,
         stop: Option<BlockId>,
-        which: Merges,
+        which: Merges<'_>,
         construct: impl FnOnce(&mut Self) -> Frame<'cfg>,
     ) -> Frame<'cfg> {
         let pending = self.reserve_merges(block, allowed, stop, which);
@@ -331,13 +335,19 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         block: BlockId,
         allowed: &Bound,
         stop: Option<BlockId>,
-        which: Merges,
+        which: Merges<'_>,
     ) -> Vec<BlockId> {
-        let mut pending: Vec<BlockId> = self
-            .placed
-            .get(block)
-            .iter()
+        let protected = match which {
+            Merges::AfterTry(protected) => Some(protected),
+            Merges::All | Merges::OutsideLoop(_) => None,
+        };
+        let placers = protected
+            .into_iter()
+            .flatten()
             .copied()
+            .chain(protected.is_none().then_some(block));
+        let mut pending: Vec<BlockId> = placers
+            .flat_map(|placer| self.placed.get(placer).iter().copied())
             .filter(|&merge| {
                 self.merge_labels[merge.index()] == MergeLabel::Free
                     && !self.is_visited(merge)
@@ -350,7 +360,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                     && match which {
                         Merges::All => true,
                         Merges::OutsideLoop(lp) => !self.forest.contains(lp, merge),
-                        Merges::Unclaimed => !self.is_claimed(merge),
+                        Merges::AfterTry(_) => !self.is_claimed(merge),
                     }
             })
             .collect();

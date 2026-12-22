@@ -118,12 +118,17 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 // A back edge into it is the continue of a loop it heads,
                 // which the inlined walk structures. The inlined walk stays
                 // within unclaimed code, so it never pulls another region's
-                // blocks into this construct. Anything else is recorded,
-                // never dropped: the jump is explicit and the completeness
-                // sweep emits the target under the matching label. A block
-                // without code is left for the walk that owns it, and flow
-                // goes on where it leads.
-                if self.sole_forward_entry(block) && !self.is_claimed(block) {
+                // blocks into this construct. Inside a `try` body it never
+                // inlines: no region protects that code, so the `try` must
+                // not hold it. Anything else is recorded, never dropped: the
+                // jump is explicit and the completeness sweep emits the
+                // target under the matching label. A block without code is
+                // left for the walk that owns it, and flow goes on where it
+                // leads.
+                if self.open_try_bodies == 0
+                    && self.sole_forward_entry(block)
+                    && !self.is_claimed(block)
+                {
                     walk.awaiting = Awaiting::Inline;
                     let bound = Bound::Set(Rc::clone(&self.unclaimed));
                     return Next::Call(Frame::Region(RegionWalk::new(block, bound, walk.stop)));
@@ -193,7 +198,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// [`step_region`](Self::step_region)'s walk and a switch arm, whose entry
     /// the switch visits ahead of the walk, both enter blocks here, so a
     /// region anchored at an arm entry is structured like any other. A `try`
-    /// places after itself the merge nodes its anchor dominates that no
+    /// places after itself the merge nodes of its protected blocks that no
     /// region names; its body places the protected ones.
     pub(super) fn lift_entered(
         &mut self,
@@ -202,8 +207,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         stop: Option<BlockId>,
         result: &mut Vec<ControlNode>,
     ) -> Lifted<'cfg> {
-        if let Some(frame) = self.select_try(block, allowed) {
-            let frame = self.place_merges(block, allowed, stop, Merges::Unclaimed, |_| frame);
+        if let Some((region, frame)) = self.select_try(block, allowed) {
+            let after = Merges::AfterTry(&region.protected_blocks);
+            let frame = self.place_merges(block, allowed, stop, after, |_| frame);
             return Lifted::Construct(frame);
         }
         self.lift_block(block, allowed, stop, result)

@@ -201,8 +201,8 @@ fn a_try_resumes_after_its_body_when_its_handler_leaves_elsewhere() {
 #[test]
 fn a_try_is_not_swallowed_into_the_try_before_it() {
     // The first try leaves its body along two arms, so it has no single exit
-    // to resume at. The unprotected code after it may be lifted into it, but
-    // the second region's protected code may not.
+    // to resume at. Neither the unprotected code after it nor the second
+    // region's protected code is lifted into it.
     let (cfg, _) = two_tries_in_sequence(true);
     let tree = ControlTree::compute(&cfg);
     assert_eq!(
@@ -210,6 +210,120 @@ fn a_try_is_not_swallowed_into_the_try_before_it() {
         0,
         "{}",
         pseudocode(&cfg, &tree)
+    );
+}
+
+#[test]
+fn a_try_does_not_hold_code_that_no_region_protects() {
+    // `if (*a != 0 && *b != 0) helper_1; helper_2;`, where the loads and their
+    // tests are protected and both calls are not: an exception of `helper_1`
+    // is not caught by the handler, so no `try` may hold it, though only the
+    // protected code reaches it.
+    let mut cfg: Cfg<MockInst> = Cfg::new();
+    let second = cfg.new_block();
+    let call_1 = cfg.new_block();
+    let call_2 = cfg.new_block();
+    let pad = cfg.new_block();
+    for (block, name) in [
+        (cfg.entry(), "test_a"),
+        (second, "test_b"),
+        (call_1, "helper_1"),
+        (call_2, "helper_2"),
+        (pad, "caught"),
+    ] {
+        cfg.block_mut(block).push(ff(name));
+    }
+    cfg.add_edge(cfg.entry(), second, EdgeKind::ConditionalTrue);
+    cfg.add_edge(cfg.entry(), call_2, EdgeKind::ConditionalFalse);
+    cfg.add_edge(second, call_1, EdgeKind::ConditionalTrue);
+    cfg.add_edge(second, call_2, EdgeKind::ConditionalFalse);
+    cfg.add_edge(call_1, call_2, EdgeKind::Fallthrough);
+    cfg.add_edge(cfg.entry(), pad, EdgeKind::ExceptionUnwind);
+    cfg.add_edge(second, pad, EdgeKind::ExceptionUnwind);
+    cfg.add_region(Region {
+        protected_blocks: [cfg.entry(), second].into_iter().collect(),
+        handlers: vec![Handler {
+            entry: pad,
+            body: HandlerBody::known([pad]),
+            kind: HandlerKind::Catch,
+        }],
+        parent: None,
+    })
+    .unwrap();
+
+    let tree = ControlTree::compute(&cfg);
+    let text = pseudocode(&cfg, &tree);
+    assert_eq!(tree.report().unstructured_regions, [], "{text}");
+    let (try_body, _, _) = find_try_catch(&tree).expect("the region is a try");
+    for unprotected in [call_1, call_2] {
+        assert!(
+            !body_contains_block(&tree, try_body, unprotected),
+            "the try holds unprotected code: {text}"
+        );
+        assert!(contains_block(&tree, unprotected), "{text}");
+    }
+}
+
+#[test]
+fn a_handler_that_resumes_at_the_start_of_its_try_jumps_to_the_try() {
+    // `start; retry: try { faults } catch { fix; goto retry; } end`, the
+    // handler resuming at the faulting code, as an SEH filter that continues
+    // execution does. No jump may enter a `try` body, so the label of the
+    // faulting code wraps the `try`.
+    let mut cfg: Cfg<MockInst> = Cfg::new();
+    let faults = cfg.new_block();
+    let end = cfg.new_block();
+    let pad = cfg.new_block();
+    let caught = cfg.new_block();
+    let fix = cfg.new_block();
+    for (block, name) in [
+        (cfg.entry(), "start"),
+        (faults, "faults"),
+        (end, "end"),
+        (pad, "dispatch"),
+        (caught, "caught"),
+        (fix, "fix"),
+    ] {
+        cfg.block_mut(block).push(ff(name));
+    }
+    cfg.add_edge(cfg.entry(), faults, EdgeKind::Fallthrough);
+    cfg.add_edge(faults, end, EdgeKind::Fallthrough);
+    cfg.add_edge(faults, pad, EdgeKind::ExceptionUnwind);
+    cfg.add_edge(pad, caught, EdgeKind::ConditionalTrue);
+    cfg.add_edge(pad, fix, EdgeKind::ConditionalFalse);
+    cfg.add_edge(caught, end, EdgeKind::Fallthrough);
+    cfg.add_edge(fix, faults, EdgeKind::Jump);
+    cfg.add_region(Region {
+        protected_blocks: [faults].into_iter().collect(),
+        handlers: vec![Handler {
+            entry: pad,
+            body: HandlerBody::known([pad, caught, fix]),
+            kind: HandlerKind::Catch,
+        }],
+        parent: None,
+    })
+    .unwrap();
+
+    let tree = ControlTree::compute(&cfg);
+    let text = pseudocode(&cfg, &tree);
+    assert_eq!(tree.report().unstructured_regions, [], "{text}");
+    let (try_body, _, _) = find_try_catch(&tree).expect("the region is a try");
+    assert!(
+        !body_subtree(&tree, try_body)
+            .into_iter()
+            .any(|id| matches!(tree.node(id), ControlNode::Label { .. })),
+        "a label inside the try body: {text}"
+    );
+    assert!(
+        tree.preorder().any(|id| match *tree.node(id) {
+            ControlNode::Label { block, body } => {
+                block == faults
+                    && matches!(tree.body(body), &[only]
+                        if matches!(tree.node(only), ControlNode::TryCatch { .. }))
+            }
+            _ => false,
+        }),
+        "the label of the faulting code wraps the try: {text}"
     );
 }
 

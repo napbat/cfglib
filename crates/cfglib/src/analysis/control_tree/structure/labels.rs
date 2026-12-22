@@ -77,7 +77,9 @@ impl<I, E> Structurer<'_, I, E> {
                     }
                     let id = self.tables.body(body)[position];
                     let node = *self.tables.node(id);
-                    let wrap = anchor(&node).filter(|block| pending.remove(block));
+                    let wrap = self
+                        .label_anchor(node)
+                        .filter(|block| pending.remove(block));
                     // Pushed last-to-first, so the node's children run first,
                     // then its label, then the statements after it.
                     steps.push(Step::Statement {
@@ -97,6 +99,30 @@ impl<I, E> Structurer<'_, I, E> {
                         position: 0,
                     }));
                 }
+            }
+        }
+    }
+
+    /// The block whose label wraps `node`: the block it anchors, or for a
+    /// `try` the block of the statement that its body starts with, through
+    /// the `try`s, sequences and labeled blocks that start with it. Entering
+    /// a `try` runs that statement first, and a jump may not enter the
+    /// body, so its label goes before the `try`. The outermost `try` claims
+    /// it, as the walk visits a node before its children.
+    fn label_anchor(&self, node: ControlNode) -> Option<BlockId> {
+        let ControlNode::TryCatch { try_body, .. } = node else {
+            return anchor(&node);
+        };
+        let mut body = try_body;
+        loop {
+            let &first = self.tables.body(body).first()?;
+            match *self.tables.node(first) {
+                ControlNode::TryCatch {
+                    try_body: inner, ..
+                }
+                | ControlNode::Sequence(inner)
+                | ControlNode::Labeled { body: inner, .. } => body = inner,
+                other => return anchor(&other),
             }
         }
     }
