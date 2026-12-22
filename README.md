@@ -614,7 +614,7 @@ hygiene). The hooks live in `prek.toml` and run at push time only: every gate
 in `AGENTS.md` must still pass before a change is complete. The `Quality`
 workflow runs the cargo gates in two parallel jobs, plus a `no_std` build for
 `x86_64-unknown-none`. The allocation-free gates (`mise run heapguard`) need
-`cargo-heapguard` of [napbat/heapguard](https://github.com/napbat/heapguard)
+`cargo-heapguard` of [kyle-elliott/heapguard](https://github.com/kyle-elliott/heapguard)
 and run only locally. `AGENTS.md` also holds the workspace's naming and layout
 conventions.
 
