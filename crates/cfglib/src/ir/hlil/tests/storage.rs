@@ -128,6 +128,7 @@ pub(crate) struct ToyHlil<D: Dialect> {
     exprs: Vec<ExprNode<D>>,
     stmts: Vec<StmtNode<D>>,
     body: Vec<StmtId>,
+    runtime_entries: Vec<String>,
 }
 
 impl<D: Dialect> FunctionView<D> for ToyHlil<D> {
@@ -270,6 +271,10 @@ impl<D: Dialect> FunctionView<D> for ToyHlil<D> {
     fn returns(&self) -> &[D::Type] {
         &self.returns
     }
+
+    fn runtime_entries(&self) -> impl Iterator<Item = &str> + '_ {
+        self.runtime_entries.iter().map(String::as_str)
+    }
 }
 
 /// Builds a [`ToyHlil`] bottom-up.
@@ -291,6 +296,7 @@ impl<D: Dialect> ToyHlilBuilder<D> {
                 exprs: Vec::new(),
                 stmts: Vec::new(),
                 body: Vec::new(),
+                runtime_entries: Vec::new(),
             },
         }
     }
@@ -443,6 +449,10 @@ impl<D: Dialect> FunctionBuilder<D> for ToyHlilBuilder<D> {
 
     fn goto(&mut self, label: &str) -> StmtId {
         self.push_stmt(StmtNode::Goto(label.into()))
+    }
+
+    fn runtime_entry(&mut self, label: &str) {
+        self.function.runtime_entries.push(label.into());
     }
 
     fn try_(
