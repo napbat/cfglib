@@ -72,8 +72,8 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// instruction, a funclet entry or a handler does not lead its block
     /// ([`AddressBuildError::RouteAddressNotBlockStart`]), when a path
     /// has a funclet step and ends with [`UnwindEnd::Resume`]
-    /// ([`AddressBuildError::ResumeAfterFunclet`]), when a path has an opaque
-    /// call and ends with [`UnwindEnd::Jump`]
+    /// ([`AddressBuildError::ResumeAfterFunclet`]), when a path starts with an
+    /// opaque call and ends with [`UnwindEnd::Jump`]
     /// ([`AddressBuildError::CallBeforeJump`]), when a way of an
     /// instruction in a funclet runs that funclet again
     /// ([`AddressBuildError::FuncletInsideItself`]), and when the block of a

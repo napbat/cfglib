@@ -91,7 +91,8 @@ pub enum UnwindEnd<A> {
     /// The way is no exception: the instruction is a jump to this address
     /// that runs the funclets of the path before control arrives, as a jump
     /// out of a protected range does when the runtime runs the termination
-    /// funclets of the ranges that it leaves. Its steps are funclets only.
+    /// funclets of the ranges that it leaves. Its first step is a funclet: the
+    /// edge of the jump leads there, and no hop states what runs before it.
     Jump(A),
 }
 
@@ -173,7 +174,7 @@ pub(super) fn range_positions<A: AddressSpace>(
 }
 
 /// Rejects a route that has a path with a funclet step and a resume end, or a
-/// path with an opaque call and a jump end.
+/// path with a jump end and an opaque call before its first funclet.
 fn check_paths<A>(index: usize, route: &UnwindRoute<A>) -> Result<(), AddressBuildError<A>> {
     for path in &route.paths {
         let funclet = |step: &UnwindStep<A>| matches!(step, UnwindStep::Funclet(_));
@@ -181,7 +182,7 @@ fn check_paths<A>(index: usize, route: &UnwindRoute<A>) -> Result<(), AddressBui
             UnwindEnd::Resume if path.steps.iter().any(funclet) => {
                 return Err(AddressBuildError::ResumeAfterFunclet { route: index });
             }
-            UnwindEnd::Jump(_) if !path.steps.iter().all(funclet) => {
+            UnwindEnd::Jump(_) if path.steps.first().is_some_and(|step| !funclet(step)) => {
                 return Err(AddressBuildError::CallBeforeJump { route: index });
             }
             _ => {}
