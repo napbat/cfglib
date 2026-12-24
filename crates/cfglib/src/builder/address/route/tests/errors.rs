@@ -338,3 +338,50 @@ fn a_tail_jump_leads_a_block_when_a_route_exists() {
 
     assert_ne!(built.block_of(10), built.block_of(11));
 }
+
+#[test]
+fn a_funclet_that_a_way_of_its_own_code_runs_is_an_error() {
+    let code = stream(&[
+        main_code(1),
+        body(10, &[NEXT, RET]),
+        body(20, &[NEXT, RET]),
+        body(30, &[RET]),
+    ]);
+    // The funclet at 20 runs inside the one at 10, and the other way round.
+    let routes = [
+        route(0..1, vec![(funclets(&[30, 10]), UnwindEnd::Propagate)]),
+        route(10..11, vec![(funclets(&[30, 20]), UnwindEnd::Propagate)]),
+        route(20..21, vec![(funclets(&[10]), UnwindEnd::Propagate)]),
+    ];
+
+    assert_eq!(
+        error_of(code, &routes),
+        Some(AddressBuildError::FuncletInsideItself { address: 10 }),
+    );
+}
+
+#[test]
+fn a_jump_that_runs_funclets_must_have_its_edge() {
+    let mut graph = build_address_cfg(
+        stream(&[main_code(1), body(10, &[RET])]),
+        &[],
+        AddressCfgOptions {
+            routes: Some(&[route(0..1, vec![(funclets(&[10]), UnwindEnd::Propagate)])]),
+            ..AddressCfgOptions::default()
+        },
+        wire,
+    )
+    .expect("valid");
+    let jump = |steps| [route(0..1, vec![(steps, UnwindEnd::Jump(1))])];
+
+    assert_eq!(
+        graph.add_unwind_routes(&jump(funclets(&[10])), wire).err(),
+        Some(AddressBuildError::MissingJumpEdge { site: 0, target: 1 }),
+    );
+    assert_eq!(
+        graph
+            .add_unwind_routes(&jump(vec![UnwindStep::Call(1)]), wire)
+            .err(),
+        Some(AddressBuildError::CallBeforeJump { route: 0 }),
+    );
+}

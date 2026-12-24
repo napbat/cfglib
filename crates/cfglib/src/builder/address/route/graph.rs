@@ -1,35 +1,24 @@
-//! Phase 2: the unwind edges, with one funclet instance for each context.
+//! Phase 2: the unwind edges, with one activation of a funclet for each
+//! context.
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::btree_map::Entry;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
-use super::trie::{Node, Tries};
-use super::{HopEnd, UnwindEnd, UnwindHop, UnwindRoute, check_resume, range_positions};
+use super::trie::{NodeId, Tries};
+use super::{HopEnd, UnwindEnd, UnwindHop, UnwindRoute, check_paths, range_positions};
 use crate::block::{BasicBlock, BlockId};
 use crate::builder::address::{
-    AddressBuildError, AddressEdgeInfo, AddressGraph, AddressInstruction,
+    AddressBuildError, AddressEdgeInfo, AddressGraph, AddressInstruction, AddressSpace,
 };
 use crate::cfg::Cfg;
-use crate::edge::{Edge, EdgeKind};
+use crate::edge::{Edge, EdgeId, EdgeKind};
 use crate::flow::{EdgeRole, Flow};
 use crate::identity::slot;
-
-/// The blocks of one funclet: the original blocks, which one instance uses.
-struct FuncletRegion {
-    /// The blocks, in block order.
-    blocks: Vec<BlockId>,
-    /// The blocks that return to the runtime, in block order.
-    returns: Vec<BlockId>,
-}
-
-/// The entry and the returns of one instance of a funclet.
-struct Instance {
-    entry: BlockId,
-    returns: Vec<BlockId>,
-}
 
 impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// Adds the unwind edges of `routes`, exactly.
@@ -40,24 +29,23 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// Blocks can be split before the call, but each protected instruction,
     /// each funclet entry and each handler must lead its block.
     ///
-    /// Each distinct list of paths that follows a funclet gets its own
-    /// instance of the funclet. The first instance uses the original blocks.
-    /// Each further instance uses new blocks that hold copies of the
-    /// instructions and copies of every edge of the original blocks, with each
-    /// target that lies in the funclet moved to the copy. The copies belong
-    /// to no region and are not in [`instruction_blocks`](Self::instruction_blocks),
-    /// which keeps the original block of each address. A copy of a block that
-    /// holds a protected instruction has no unwind edge: the protected
-    /// instructions of a funclet are a rare case that this call does not
-    /// model.
+    /// The code of a funclet is everything that runs in its frame: the blocks
+    /// that control reaches from the entry along edges that are not unwind
+    /// edges or call edges, and the handlers of the instructions in it that a
+    /// route protects, with their code. A block of it that returns, or that
+    /// ends in a tail jump with no edge, is a return of the funclet. A funclet
+    /// that never returns has no return: no unwind edge leaves it, and that
+    /// is no error.
     ///
-    /// The funclet of an instance is the set of blocks that control reaches
-    /// from the entry along edges that are not unwind edges or call edges,
-    /// without entering the entry of another funclet that a route names. A
-    /// block of it that returns, or that ends in a tail jump with no edge,
-    /// is a return of the instance. A funclet that never returns has no
-    /// return: its instance has no outgoing unwind edge, and that is no
-    /// error.
+    /// Each distinct list of paths that follows a funclet gets its own
+    /// instance of the funclet, and a funclet that runs inside an instance of
+    /// another one is a part of that instance. The first instance uses the
+    /// original blocks that the function itself does not reach. Every other
+    /// block of an instance is a new block with a copy of the instructions
+    /// and of every edge, where each target in the code of the funclet is the
+    /// block of the same instance. The copies belong to no region and are not
+    /// in [`instruction_blocks`](Self::instruction_blocks), which keeps the
+    /// original block of each address.
     ///
     /// For each protected instruction that
     /// [retains an exception edge](AddressInstruction::retains_exception_edge)
@@ -67,7 +55,9 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// and target block. The `route` of the edge names the first route that
     /// states it. An [`UnwindEnd::Resume`] edge is an [`EdgeRole::Continue`]
     /// edge, of kind [`EdgeKind::ExceptionContinue`], from the protected
-    /// block to itself, and [`UnwindEnd::Propagate`] adds no edge.
+    /// block to itself, and [`UnwindEnd::Propagate`] adds no edge. A way that
+    /// ends with [`UnwindEnd::Jump`] adds no edge to the jump: the edge of the
+    /// jump keeps its kind and leads to the instance of its first funclet.
     ///
     /// The result lists the hops of each source block that has a way, so the
     /// consumer can also see the ways that have no edge, and the opaque calls
@@ -80,9 +70,15 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// handler is no instruction start
     /// ([`AddressBuildError::MissingHandlerEntry`]), when a protected
     /// instruction, a funclet entry or a handler does not lead its block
-    /// ([`AddressBuildError::RouteAddressNotBlockStart`]), and when a path
+    /// ([`AddressBuildError::RouteAddressNotBlockStart`]), when a path
     /// has a funclet step and ends with [`UnwindEnd::Resume`]
-    /// ([`AddressBuildError::ResumeAfterFunclet`]). The graph is not changed
+    /// ([`AddressBuildError::ResumeAfterFunclet`]), when a path starts with an
+    /// opaque call and ends with [`UnwindEnd::Jump`]
+    /// ([`AddressBuildError::CallBeforeJump`]), when a way of an
+    /// instruction in a funclet runs that funclet again
+    /// ([`AddressBuildError::FuncletInsideItself`]), and when the block of a
+    /// way that ends with a jump has no jump edge to the target
+    /// ([`AddressBuildError::MissingJumpEdge`]). The graph is not changed
     /// when the call fails.
     pub fn add_unwind_routes(
         &mut self,
@@ -91,66 +87,50 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     ) -> Result<Vec<UnwindHop>, AddressBuildError<I::Address>> {
         let protected = self.protected_blocks(routes)?;
         let tries = Tries::build(routes);
-        let mut funclet_entries = BTreeMap::new();
-        let mut handler_blocks = BTreeMap::new();
-        for node in &tries.nodes {
-            if let Some(address) = node.funclet
-                && !funclet_entries.contains_key(&address)
-            {
-                funclet_entries.insert(address, self.leading_block(address)?);
-            }
-            for (_, end) in &node.ends {
-                if let UnwindEnd::Handler(address) = *end
-                    && !handler_blocks.contains_key(&address)
-                {
-                    handler_blocks.insert(address, self.leading_block(address)?);
-                }
+        let entries = self.entry_blocks(&tries)?;
+        let mut sources = Sources::default();
+        for (route, blocks) in protected.iter().enumerate() {
+            for &block in blocks {
+                sources.ways.entry(block).or_default().push(route);
             }
         }
-
-        let entry_blocks: BTreeSet<BlockId> = funclet_entries.values().copied().collect();
-        let regions: BTreeMap<I::Address, FuncletRegion> = funclet_entries
-            .iter()
-            .map(|(&address, &entry)| (address, region_of(&self.cfg, entry, &entry_blocks)))
-            .collect();
-        let mut used = BTreeSet::new();
-        let mut instances = Vec::with_capacity(tries.nodes.len());
-        for node in &tries.nodes {
-            instances.push(node.funclet.map(|address| {
-                let region = &regions[&address];
-                let entry = funclet_entries[&address];
-                if used.insert(address) {
-                    Instance {
-                        entry,
-                        returns: region.returns.clone(),
-                    }
-                } else {
-                    clone_region(&mut self.cfg, region, entry)
-                }
-            }));
+        for &(route, target, first) in &tries.jumps {
+            for &site in &self.instruction_blocks.addresses()[self.positions(&routes[route])?] {
+                let (block, edge) = self.jump_edge(site, target)?;
+                sources.jumps.insert(edge, first);
+                sources.sites.push((block, edge));
+            }
         }
+        let code = Code::of(&self.cfg, &tries, &entries, &sources)?;
 
-        let first_routes = tries.first_routes();
         let mut emitter = Emitter {
+            edges: self.cfg.edge_bound(),
             cfg: &mut self.cfg,
             edge_payload,
+            tries: &tries,
+            first_routes: tries.first_routes(),
+            entries: &entries,
+            sources: &sources,
+            code: &code,
+            owned: code.function.clone(),
+            activations: Vec::new(),
+            index: BTreeMap::new(),
+            pending: VecDeque::new(),
+            redirected: BTreeMap::new(),
             added: BTreeSet::new(),
             hops: BTreeMap::new(),
-            instances: &instances,
-            handler_blocks: &handler_blocks,
         };
         for (route, blocks) in protected.iter().enumerate() {
-            let root = &tries.nodes[tries.roots[route]];
-            for &source in blocks {
-                emitter.ways(source, route, root);
+            for &source in blocks.iter().filter(|&&block| code.in_function(block)) {
+                emitter.ways(source, None, tries.roots[route], route);
             }
         }
-        for (id, node) in tries.nodes.iter().enumerate() {
-            if let Some(instance) = &instances[id] {
-                for &source in &instance.returns {
-                    emitter.ways(source, slot(first_routes[id]), node);
-                }
-            }
+        for &(_, edge) in sites_of_function(&sources, &code) {
+            let entry = emitter.enter(None, sources.jumps[&edge]);
+            emitter.redirect(edge, entry);
+        }
+        while let Some(activation) = emitter.pending.pop_front() {
+            emitter.activation(activation);
         }
         Ok(emitter.hops())
     }
@@ -162,16 +142,10 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
         routes: &[UnwindRoute<I::Address>],
     ) -> Result<Vec<Vec<BlockId>>, AddressBuildError<I::Address>> {
         let addresses = self.instruction_blocks.addresses();
-        let code_end = self
-            .cfg
-            .blocks()
-            .flat_map(BasicBlock::instructions)
-            .filter_map(I::end_address)
-            .max();
         let mut protected = Vec::with_capacity(routes.len());
         for (index, route) in routes.iter().enumerate() {
-            let positions = range_positions(&route.protected, code_end, addresses)?;
-            check_resume(index, route)?;
+            let positions = self.positions(route)?;
+            check_paths(index, route)?;
             let mut blocks = Vec::new();
             for &address in &addresses[positions] {
                 let block = self.leading_block(address)?;
@@ -188,6 +162,61 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
             protected.push(blocks);
         }
         Ok(protected)
+    }
+
+    /// The block of each funclet and of each handler that `tries` names.
+    fn entry_blocks(
+        &self,
+        tries: &Tries<I::Address>,
+    ) -> Result<BTreeMap<I::Address, BlockId>, AddressBuildError<I::Address>> {
+        let mut entries = BTreeMap::new();
+        for node in &tries.nodes {
+            let handlers = node.ends.iter().filter_map(|(_, end)| end.block());
+            for address in node.funclet.into_iter().chain(handlers) {
+                if let Entry::Vacant(entry) = entries.entry(address) {
+                    entry.insert(self.leading_block(address)?);
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// The positions of the protected instructions of `route`.
+    fn positions(
+        &self,
+        route: &UnwindRoute<I::Address>,
+    ) -> Result<Range<usize>, AddressBuildError<I::Address>> {
+        let code_end = self
+            .cfg
+            .blocks()
+            .flat_map(BasicBlock::instructions)
+            .filter_map(I::end_address)
+            .max();
+        range_positions(
+            &route.protected,
+            code_end,
+            self.instruction_blocks.addresses(),
+        )
+    }
+
+    /// The block of the jump at `site` and its edge to the block at `target`.
+    fn jump_edge(
+        &self,
+        site: I::Address,
+        target: I::Address,
+    ) -> Result<(BlockId, EdgeId), AddressBuildError<I::Address>> {
+        let missing = AddressBuildError::MissingJumpEdge { site, target };
+        let target = self.leading_block(target)?;
+        let block = self.leading_block(site)?;
+        let edge = self
+            .cfg
+            .outgoing(block)
+            .find(|&edge| {
+                let edge = self.cfg.edge(edge);
+                edge.target() == target && edge.data().kind() == EdgeKind::Jump
+            })
+            .ok_or(missing)?;
+        Ok((block, edge))
     }
 
     /// The block that starts at `address`.
@@ -210,128 +239,348 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     }
 }
 
-/// Finds the blocks of the funclet that starts at `entry`, and its returns.
-fn region_of<I: AddressInstruction, E>(
-    cfg: &Cfg<I, E>,
-    entry: BlockId,
-    funclet_entries: &BTreeSet<BlockId>,
-) -> FuncletRegion {
-    let mut seen = BTreeSet::from([entry]);
-    let mut pending = Vec::from([entry]);
-    while let Some(block) = pending.pop() {
-        for edge in cfg.outgoing(block) {
-            let edge = cfg.edge(edge);
-            let followed = !matches!(
-                edge.data().kind(),
-                EdgeKind::ExceptionUnwind | EdgeKind::ExceptionContinue | EdgeKind::Call
-            );
-            let target = edge.target();
-            if followed && !funclet_entries.contains(&target) && seen.insert(target) {
-                pending.push(target);
-            }
-        }
-    }
-    let returns = seen
-        .iter()
-        .copied()
-        .filter(|&block| returns_to_runtime(cfg, block))
-        .collect();
-    FuncletRegion {
-        blocks: seen.into_iter().collect(),
-        returns,
-    }
+/// Tests whether an edge of `kind` keeps control in the code of its frame.
+const fn stays(kind: EdgeKind) -> bool {
+    !kind.is_exceptional() && !matches!(kind, EdgeKind::Call | EdgeKind::IndirectCall)
 }
 
-/// Tests whether the last instruction of `block` returns to the runtime: a
-/// return, a tail call, or a jump that has no edge but exception and call
-/// edges. That jump leaves the function, so it is a tail call.
-fn returns_to_runtime<I: AddressInstruction, E>(cfg: &Cfg<I, E>, block: BlockId) -> bool {
+/// Tests whether the last instruction of `block` hands control to the caller
+/// of its frame: a tail call, or a return or a jump that no edge follows but
+/// exception and call edges. That jump leaves the function, so it is a tail
+/// call. A return with an edge continues in the function, as the return of a
+/// catch body does.
+fn returns<I: AddressInstruction, E>(cfg: &Cfg<I, E>, block: BlockId) -> bool {
     cfg.block(block)
         .instructions()
         .last()
         .is_some_and(|instruction| match instruction.flow() {
-            Flow::Return | Flow::TailCall { .. } => true,
-            Flow::Jump { .. } => cfg.outgoing(block).all(|edge| {
-                matches!(
-                    cfg.edge(edge).data().kind(),
-                    EdgeKind::ExceptionUnwind | EdgeKind::ExceptionContinue | EdgeKind::Call
-                )
-            }),
+            Flow::TailCall { .. } => true,
+            Flow::Return | Flow::Jump { .. } | Flow::Indirect => cfg
+                .outgoing(block)
+                .all(|edge| !stays(cfg.edge(edge).data().kind())),
             _ => false,
         })
 }
 
-/// Adds copies of the blocks of `region`, with copies of their edges.
-fn clone_region<I: Clone, E: Clone>(
-    cfg: &mut Cfg<I, E>,
-    region: &FuncletRegion,
-    entry: BlockId,
-) -> Instance {
-    let copies: BTreeMap<BlockId, BlockId> = region
-        .blocks
-        .iter()
-        .map(|&block| (block, cfg.new_block()))
-        .collect();
-    let mut edges = Vec::new();
-    for (&original, &copy) in &copies {
-        let label = cfg.block(original).label().map(String::from);
-        cfg.clone_instructions(original, copy);
-        if let Some(label) = label {
-            cfg.block_mut(copy).set_label(label);
+/// What leaves the blocks of the graph through the runtime.
+#[derive(Default)]
+struct Sources {
+    /// The routes that protect each block, ascending.
+    ways: BTreeMap<BlockId, Vec<usize>>,
+    /// The node of the first funclet of each jump, by its edge.
+    jumps: BTreeMap<EdgeId, NodeId>,
+    /// The block and the edge of each jump that runs a funclet.
+    sites: Vec<(BlockId, EdgeId)>,
+}
+
+/// The blocks that run in each frame.
+struct Code<A> {
+    /// The blocks that run in the frame of the function.
+    function: BTreeSet<BlockId>,
+    /// The blocks that only funclets run.
+    inner: BTreeSet<BlockId>,
+    /// The blocks that run in the frame of each funclet, by its entry.
+    funclets: BTreeMap<A, BTreeSet<BlockId>>,
+}
+
+impl<A: AddressSpace> Code<A> {
+    fn of<I: AddressInstruction<Address = A>, E>(
+        cfg: &Cfg<I, E>,
+        tries: &Tries<A>,
+        entries: &BTreeMap<A, BlockId>,
+        sources: &Sources,
+    ) -> Result<Self, AddressBuildError<A>> {
+        let mut code = Self {
+            function: BTreeSet::new(),
+            inner: BTreeSet::new(),
+            funclets: BTreeMap::new(),
+        };
+        let funclets: BTreeSet<A> = tries.nodes.iter().filter_map(|node| node.funclet).collect();
+        if funclets.is_empty() {
+            return Ok(code);
         }
-        for id in cfg.outgoing(original) {
-            let edge = cfg.edge(id);
-            let target = edge.target();
-            edges.push((
-                copy,
-                copies.get(&target).copied().unwrap_or(target),
-                edge.data().clone(),
-            ));
+        // The funclets that the instructions of each funclet run.
+        let mut runs: BTreeMap<A, BTreeSet<A>> = BTreeMap::new();
+        for &funclet in &funclets {
+            let blocks = frame(cfg, tries, entries, sources, [entries[&funclet]]);
+            let nested = blocks
+                .iter()
+                .filter_map(|block| sources.ways.get(block))
+                .flatten()
+                .flat_map(|&route| tries.reached(tries.roots[route]))
+                .filter_map(|node| tries.nodes[node].funclet)
+                .collect();
+            runs.insert(funclet, nested);
+            code.funclets.insert(funclet, blocks);
         }
+        if let Some(address) = cyclic(&runs) {
+            return Err(AddressBuildError::FuncletInsideItself { address });
+        }
+        let outer =
+            tries
+                .nodes
+                .iter()
+                .flat_map(|node| &node.ends)
+                .filter_map(|(_, end)| match end {
+                    UnwindEnd::Outer(address) => Some(entries[address]),
+                    _ => None,
+                });
+        code.function = frame(
+            cfg,
+            tries,
+            entries,
+            sources,
+            core::iter::once(cfg.entry()).chain(outer),
+        );
+        code.inner = code
+            .funclets
+            .values()
+            .flatten()
+            .copied()
+            .filter(|block| !code.function.contains(block))
+            .collect();
+        Ok(code)
     }
-    for (source, target, edge) in edges {
-        cfg.add_edge(source, target, edge);
-    }
-    Instance {
-        entry: copies[&entry],
-        returns: region.returns.iter().map(|block| copies[block]).collect(),
+
+    /// Whether the function itself runs `block`. A block that nothing
+    /// reaches counts as one.
+    fn in_function(&self, block: BlockId) -> bool {
+        !self.inner.contains(&block)
     }
 }
 
-/// Adds the route edges and collects the hops.
+/// The jumps that the function itself runs.
+fn sites_of_function<'s, A: AddressSpace>(
+    sources: &'s Sources,
+    code: &'s Code<A>,
+) -> impl Iterator<Item = &'s (BlockId, EdgeId)> {
+    sources
+        .sites
+        .iter()
+        .filter(|&&(block, _)| code.in_function(block))
+}
+
+/// The blocks that control reaches from `seeds` in one frame: along the edges
+/// that stay in the frame, and to the handlers of the protected blocks.
+fn frame<I: AddressInstruction, E>(
+    cfg: &Cfg<I, E>,
+    tries: &Tries<I::Address>,
+    entries: &BTreeMap<I::Address, BlockId>,
+    sources: &Sources,
+    seeds: impl IntoIterator<Item = BlockId>,
+) -> BTreeSet<BlockId> {
+    let mut pending: Vec<BlockId> = seeds.into_iter().collect();
+    let mut seen: BTreeSet<BlockId> = pending.iter().copied().collect();
+    while let Some(block) = pending.pop() {
+        let normal = cfg
+            .outgoing(block)
+            .map(|edge| cfg.edge(edge))
+            .filter(|edge| stays(edge.data().kind()))
+            .map(|edge| edge.target());
+        let handlers = sources
+            .ways
+            .get(&block)
+            .into_iter()
+            .flatten()
+            .flat_map(|&route| tries.reached(tries.roots[route]))
+            .flat_map(|node| &tries.nodes[node].ends)
+            .filter_map(|(_, end)| match end {
+                UnwindEnd::Handler(address) => Some(entries[address]),
+                _ => None,
+            });
+        for target in normal.chain(handlers) {
+            if seen.insert(target) {
+                pending.push(target);
+            }
+        }
+    }
+    seen
+}
+
+/// The first node that a cycle of `edges` holds, or `None` without a cycle.
+fn cyclic<A: AddressSpace>(edges: &BTreeMap<A, BTreeSet<A>>) -> Option<A> {
+    // A node without an edge to a node that is left is no part of a cycle.
+    let mut left: BTreeSet<A> = edges.keys().copied().collect();
+    loop {
+        let before = left.len();
+        let kept = left
+            .iter()
+            .copied()
+            .filter(|node| !edges[node].is_disjoint(&left))
+            .collect();
+        left = kept;
+        if left.len() == before {
+            return left.first().copied();
+        }
+    }
+}
+
+/// One activation of a funclet: the blocks that run in its frame.
+struct Activation {
+    /// The activation that the runtime left to enter the funclet, or `None`
+    /// for the function itself. The ways after the return go on there.
+    outer: Option<usize>,
+    /// The state of the runtime while the funclet runs.
+    node: NodeId,
+    /// The block of each original block of the code of the funclet.
+    blocks: BTreeMap<BlockId, BlockId>,
+}
+
+/// Adds the instances, the route edges and the hops.
 struct Emitter<'a, I: AddressInstruction, E, F> {
     cfg: &'a mut Cfg<I, E>,
+    /// The bound of the edges that the graph held before.
+    edges: usize,
     edge_payload: F,
+    tries: &'a Tries<I::Address>,
+    first_routes: Vec<u32>,
+    entries: &'a BTreeMap<I::Address, BlockId>,
+    sources: &'a Sources,
+    code: &'a Code<I::Address>,
+    /// The original blocks that a frame uses.
+    owned: BTreeSet<BlockId>,
+    activations: Vec<Activation>,
+    /// The activation of each state of the runtime in each frame.
+    index: BTreeMap<(Option<usize>, NodeId), usize>,
+    /// The activations whose edges and ways are missing.
+    pending: VecDeque<usize>,
+    /// The target that an edge of the graph had before.
+    redirected: BTreeMap<EdgeId, BlockId>,
     /// The edges added, by source, target, and whether the edge resumes.
     added: BTreeSet<(BlockId, BlockId, bool)>,
     hops: BTreeMap<(BlockId, HopEnd), BTreeSet<Vec<u32>>>,
-    instances: &'a [Option<Instance>],
-    handler_blocks: &'a BTreeMap<I::Address, BlockId>,
 }
 
 impl<I, E, F> Emitter<'_, I, E, F>
 where
-    I: AddressInstruction,
+    I: AddressInstruction + Clone,
+    E: Clone,
     F: for<'k> FnMut(AddressEdgeInfo<'k, I::Address, I::CaseKey>) -> E,
 {
-    /// Adds the edges and the hops from `source` for the ways of `node`.
-    fn ways(&mut self, source: BlockId, route: usize, node: &Node<I::Address>) {
+    /// The entry of the activation that the runtime enters from the frame
+    /// `outer` in the state `node`.
+    fn enter(&mut self, outer: Option<usize>, node: NodeId) -> BlockId {
+        let funclet = self.tries.nodes[node]
+            .funclet
+            .expect("the runtime enters the node of a funclet");
+        let entry = self.entries[&funclet];
+        if let Some(&known) = self.index.get(&(outer, node)) {
+            return self.activations[known].blocks[&entry];
+        }
+        let code = self.code;
+        let blocks: BTreeMap<BlockId, BlockId> = code.funclets[&funclet]
+            .iter()
+            .map(|&block| {
+                let own = if self.owned.insert(block) {
+                    block
+                } else {
+                    self.copy(block)
+                };
+                (block, own)
+            })
+            .collect();
+        let entry = blocks[&entry];
+        let activation = self.activations.len();
+        self.activations.push(Activation {
+            outer,
+            node,
+            blocks,
+        });
+        self.index.insert((outer, node), activation);
+        self.pending.push_back(activation);
+        entry
+    }
+
+    /// Adds a block with the instructions of `block`.
+    fn copy(&mut self, block: BlockId) -> BlockId {
+        let copy = self.cfg.new_block();
+        let label = self.cfg.block(block).label().map(String::from);
+        self.cfg.clone_instructions(block, copy);
+        if let Some(label) = label {
+            self.cfg.block_mut(copy).set_label(label);
+        }
+        copy
+    }
+
+    /// The block of the original `block` in the frame `activation`.
+    fn block_in(&self, activation: Option<usize>, block: BlockId) -> BlockId {
+        activation
+            .and_then(|activation| self.activations[activation].blocks.get(&block))
+            .copied()
+            .unwrap_or(block)
+    }
+
+    /// Moves the edge `edge` of the graph to `target`.
+    fn redirect(&mut self, edge: EdgeId, target: BlockId) {
+        let before = self.cfg.redirect_edge_target(edge, target);
+        self.redirected.entry(edge).or_insert(before);
+    }
+
+    /// Adds the edges and the ways of the blocks of `activation`.
+    fn activation(&mut self, activation: usize) {
+        let blocks: Vec<(BlockId, BlockId)> = self.activations[activation]
+            .blocks
+            .iter()
+            .map(|(&original, &own)| (original, own))
+            .collect();
+        let Activation { outer, node, .. } = self.activations[activation];
+        for (original, own) in blocks {
+            let ends = returns(self.cfg, original);
+            self.normal_edges(activation, original, own);
+            let sources = self.sources;
+            for &route in sources.ways.get(&original).into_iter().flatten() {
+                self.ways(own, Some(activation), self.tries.roots[route], route);
+            }
+            if ends {
+                self.ways(own, outer, node, slot(self.first_routes[node]));
+            }
+        }
+    }
+
+    /// Gives `own`, the block of `original` in `activation`, the edges that
+    /// the graph held for `original`.
+    fn normal_edges(&mut self, activation: usize, original: BlockId, own: BlockId) {
+        let edges: Vec<EdgeId> = self
+            .cfg
+            .outgoing(original)
+            .filter(|edge| edge.index() < self.edges)
+            .collect();
+        for id in edges {
+            let edge = self.cfg.edge(id);
+            let target = self.redirected.get(&id).copied().unwrap_or(edge.target());
+            let target = if let Some(&first) = self.sources.jumps.get(&id) {
+                self.enter(Some(activation), first)
+            } else if stays(edge.data().kind()) {
+                self.block_in(Some(activation), target)
+            } else {
+                target
+            };
+            if own != original {
+                let data = self.cfg.edge(id).data().clone();
+                self.cfg.add_edge(own, target, data);
+            } else if self.cfg.edge(id).target() != target {
+                self.redirect(id, target);
+            }
+        }
+    }
+
+    /// Adds the edges and the hops from `source` in the frame `activation`
+    /// for the ways of `node`.
+    fn ways(&mut self, source: BlockId, activation: Option<usize>, node: NodeId, route: usize) {
+        let node = &self.tries.nodes[node];
         for (calls, child) in &node.edges {
-            let entry = self.instances[*child]
-                .as_ref()
-                .expect("a child node names a funclet")
-                .entry;
-            self.way(
-                source,
-                EdgeRole::Route { route },
-                calls,
-                HopEnd::Block(entry),
-            );
+            let entry = self.enter(activation, *child);
+            let role = EdgeRole::Route { route };
+            self.way(source, role, calls, HopEnd::Block(entry));
         }
         for (calls, end) in &node.ends {
             let (end, role) = match end {
-                UnwindEnd::Handler(address) => (
-                    HopEnd::Block(self.handler_blocks[address]),
+                UnwindEnd::Handler(address) | UnwindEnd::Jump(address) => (
+                    HopEnd::Block(self.block_in(activation, self.entries[address])),
+                    EdgeRole::Route { route },
+                ),
+                UnwindEnd::Outer(address) => (
+                    HopEnd::Block(self.entries[address]),
                     EdgeRole::Route { route },
                 ),
                 UnwindEnd::Propagate => (HopEnd::Leave, EdgeRole::Route { route }),

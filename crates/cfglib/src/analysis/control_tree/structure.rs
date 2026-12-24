@@ -619,7 +619,8 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // A goto to a block that emitted nothing goes to the code that the
         // flow from it leads to.
         let root_body = self.tables.seal(body);
-        self.settle_goto_targets();
+        let ends = self.settle_goto_targets();
+        let root_body = self.label_ends(root_body, ends);
 
         // Exact labeling: wrap the emission of every goto target that has no
         // label yet; whatever cannot be anchored is a dangling goto worth
