@@ -46,15 +46,21 @@ impl<I, E> Structurer<'_, I, E> {
     /// transfer to where that edge leads. A goto to the entry of a `try`
     /// enters the `try`, whose label names the first node of its body or,
     /// without one, the entry ([`label_anchor`](Self::label_anchor)).
-    pub(super) fn settle_goto_targets(&mut self) {
+    ///
+    /// The flow can also lead to a block without code that nothing follows,
+    /// such as the one after a call that never returns. A transfer into it ends
+    /// the function, and no node stands for it. The answer names each such
+    /// block that a goto now targets, for [`label_ends`](Self::label_ends).
+    pub(super) fn settle_goto_targets(&mut self) -> BTreeSet<BlockId> {
         let pending: Vec<BlockId> = self
             .goto_targets
             .difference(&self.labeled_blocks)
             .copied()
             .filter(|&block| self.instruction_count(block) == 0)
             .collect();
+        let mut ends = BTreeSet::new();
         if pending.is_empty() {
-            return;
+            return ends;
         }
         let mut anchored: BTreeSet<BlockId> = self.labeled_blocks.clone();
         let mut entered: BTreeMap<BlockId, BlockId> = BTreeMap::new();
@@ -77,17 +83,24 @@ impl<I, E> Structurer<'_, I, E> {
                 }
                 current = match (
                     entered.get(&current),
-                    sole_flow_successor(self.cfg, current).0,
+                    sole_flow_successor(self.cfg, current),
                 ) {
                     (Some(&first), _) => first,
-                    (None, Some(next)) if self.instruction_count(current) == 0 => next,
-                    _ => break,
+                    _ if self.instruction_count(current) != 0 => break,
+                    (None, (Some(next), _)) => next,
+                    (None, (None, successors)) => {
+                        if successors == 0 {
+                            settled.insert(target, current);
+                            ends.insert(current);
+                        }
+                        break;
+                    }
                 };
             }
         }
         settled.retain(|from, to| from != to);
         if settled.is_empty() {
-            return;
+            return ends;
         }
         self.tables.retarget_gotos(&settled);
         for goto in &mut self.report.gotos {
@@ -98,6 +111,26 @@ impl<I, E> Structurer<'_, I, E> {
             .iter()
             .map(|target| settled.get(target).copied().unwrap_or(*target))
             .collect();
+        ends
+    }
+
+    /// Adds the label of each block of `ends` after the last statement of
+    /// `body`, the body of the function: a transfer to it ends the function, as
+    /// the end of that body does.
+    pub(super) fn label_ends(&mut self, body: ControlBody, ends: BTreeSet<BlockId>) -> ControlBody {
+        if ends.is_empty() {
+            return body;
+        }
+        let mut statements = self.tables.body(body).to_vec();
+        for block in ends {
+            self.labeled_blocks.insert(block);
+            let empty = self.tables.seal_ids(&[]);
+            statements.push(
+                self.tables
+                    .push_node(ControlNode::Label { block, body: empty }),
+            );
+        }
+        self.tables.seal_ids(&statements)
     }
 
     /// Wrap the emission of every block in `pending` with its label, removing

@@ -2,6 +2,8 @@
 //! already transferred, found by running each graph against its tree.
 
 extern crate alloc;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use super::exhaustive::{Terminator, graph};
 use super::invariants::{check, render};
@@ -40,6 +42,51 @@ fn an_inner_branch_that_merges_at_the_loop_header_continues_the_loop() {
         &[1; 4],
     );
     check_equivalent(&cfg, "branch merging at the header inside an arm");
+}
+
+/// `again: try { return b1; } catch { filter: if (b2) goto again; try { b3; }
+/// catch { goto filter; } }`: nothing follows `b3`, a call that never returns,
+/// but the block `b4` without code. The loop of the filter does not hold `b4`,
+/// so the walk leaves the loop for it.
+#[test]
+fn a_transfer_out_of_a_loop_to_a_block_without_code_ends_the_function() {
+    let mut cfg: Cfg<MockInst> = Cfg::new();
+    let b: Vec<BlockId> = core::iter::once(cfg.entry())
+        .chain((1..7).map(|_| cfg.new_block()))
+        .collect();
+    for (block, name) in [(1, "b1"), (2, "b2"), (3, "b3"), (5, "b5")] {
+        cfg.block_mut(b[block]).push(ff(name));
+    }
+    for (source, target, kind) in [
+        (0, 1, EdgeKind::Fallthrough),
+        (1, 5, EdgeKind::Jump),
+        (1, 2, EdgeKind::ExceptionUnwind),
+        (2, 1, EdgeKind::ConditionalTrue),
+        (2, 3, EdgeKind::ConditionalFalse),
+        (3, 4, EdgeKind::Jump),
+        (3, 6, EdgeKind::ExceptionUnwind),
+        (6, 2, EdgeKind::Jump),
+    ] {
+        cfg.add_edge(b[source], b[target], kind);
+    }
+    for (protected, handler) in [(&[1, 5][..], &[2, 3, 4][..]), (&[3], &[6])] {
+        cfg.add_region(Region {
+            protected_blocks: protected.iter().map(|&block| b[block]).collect(),
+            handlers: vec![Handler {
+                entry: b[handler[0]],
+                body: HandlerBody::known(handler.iter().map(|&block| b[block])),
+                kind: HandlerKind::Catch,
+            }],
+            parent: None,
+        })
+        .expect("the region names blocks of the graph");
+    }
+    let tree = ControlTree::compute(&cfg);
+    assert_eq!(tree.report().unresolved_labels, []);
+    let text = pseudocode(&cfg, &tree);
+    assert!(text.contains("goto .bb4;"), "{text}");
+    assert!(text.ends_with(".bb4:\n"), "{text}");
+    check_equivalent(&cfg, "a call that never returns in a loop of a handler");
 }
 
 #[test]

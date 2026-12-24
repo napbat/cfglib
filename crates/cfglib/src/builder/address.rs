@@ -353,6 +353,26 @@ pub enum AddressBuildError<A> {
         /// The position of the route.
         route: usize,
     },
+    /// A path of a route starts with an opaque call and ends with
+    /// [`UnwindEnd::Jump`].
+    CallBeforeJump {
+        /// The position of the route.
+        route: usize,
+    },
+    /// A way of an instruction in the funclet at `address`, or in a funclet
+    /// that runs inside it, runs that funclet again.
+    FuncletInsideItself {
+        /// The entry of the funclet.
+        address: A,
+    },
+    /// An instruction with a way that ends with [`UnwindEnd::Jump`] has no
+    /// jump edge to the target.
+    MissingJumpEdge {
+        /// The address of the jump.
+        site: A,
+        /// The address at which control arrives.
+        target: A,
+    },
     /// A source of given edges is not an instruction start.
     MissingGivenSource {
         /// The address that starts no instruction.
@@ -421,6 +441,18 @@ impl<A: fmt::Display> fmt::Display for AddressBuildError<A> {
             Self::ResumeAfterFunclet { route } => write!(
                 formatter,
                 "route {route} has a path with a funclet step and a resume end"
+            ),
+            Self::CallBeforeJump { route } => write!(
+                formatter,
+                "route {route} has a path with a call before a jump"
+            ),
+            Self::FuncletInsideItself { address } => write!(
+                formatter,
+                "a way of an instruction in the funclet at {address} runs that funclet again"
+            ),
+            Self::MissingJumpEdge { site, target } => write!(
+                formatter,
+                "the jump at {site} runs funclets, but it has no jump edge to {target}"
             ),
             Self::MissingGivenSource { address } => write!(
                 formatter,

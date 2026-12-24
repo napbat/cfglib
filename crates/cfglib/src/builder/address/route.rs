@@ -14,7 +14,10 @@
 //! entered it, and a shared set of blocks would also lead to the next steps
 //! of the other ways. Phase 2 therefore gives each distinct remaining way its
 //! own instance of the funclet: the first instance uses the original blocks,
-//! and each further instance uses a copy of them.
+//! and each further instance uses a copy of them. An instance holds all code
+//! that runs in the frame of the funclet, also the handlers of the protected
+//! instructions in it. The same operation serves a jump that runs funclets on
+//! its way ([`UnwindEnd::Jump`]).
 
 extern crate alloc;
 
@@ -68,8 +71,13 @@ pub enum UnwindStep<A> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnwindEnd<A> {
     /// The runtime enters the handler block at this address: a catch clause
-    /// or an `__except` block.
+    /// or an `__except` block. It runs in the frame of the protected
+    /// instruction.
     Handler(A),
+    /// The runtime leaves the funclet that holds the protected instruction,
+    /// and every funclet around it, and enters the block of the function
+    /// itself at this address.
+    Outer(A),
     /// The exception leaves the function.
     Propagate,
     /// The execution resumes at the protected instruction itself: a filter
@@ -80,6 +88,22 @@ pub enum UnwindEnd<A> {
     /// instance would serve many protected instructions, so it could not
     /// return to each of them.
     Resume,
+    /// The way is no exception: the instruction is a jump to this address
+    /// that runs the funclets of the path before control arrives, as a jump
+    /// out of a protected range does when the runtime runs the termination
+    /// funclets of the ranges that it leaves. Its first step is a funclet: the
+    /// edge of the jump leads there, and no hop states what runs before it.
+    Jump(A),
+}
+
+impl<A: Copy> UnwindEnd<A> {
+    /// The address of the block that the runtime enters.
+    const fn block(&self) -> Option<A> {
+        match *self {
+            Self::Handler(address) | Self::Outer(address) | Self::Jump(address) => Some(address),
+            Self::Propagate | Self::Resume => None,
+        }
+    }
 }
 
 /// One way out of a block that holds a protected instruction or the return
@@ -113,11 +137,12 @@ pub enum HopEnd {
 }
 
 /// Tests whether `flow` can end a funclet: a return, a tail call, or a jump
-/// to code that the stream does not hold. That jump is a tail call too, so
-/// the callee returns to the runtime for the funclet.
+/// to code that the stream does not hold or that the flow does not name. That
+/// jump is a tail call too, so the callee returns to the runtime for the
+/// funclet.
 pub(super) fn ends_funclet<A: AddressSpace, K>(flow: &Flow<A, K>, addresses: &[A]) -> bool {
     match flow {
-        Flow::Return | Flow::TailCall { .. } => true,
+        Flow::Return | Flow::TailCall { .. } | Flow::Indirect => true,
         Flow::Jump { target } => addresses.binary_search(target).is_err(),
         _ => false,
     }
@@ -148,20 +173,22 @@ pub(super) fn range_positions<A: AddressSpace>(
     Ok(start_position..end_position)
 }
 
-/// Rejects a route that has a path with a funclet step and a resume end.
-fn check_resume<A>(index: usize, route: &UnwindRoute<A>) -> Result<(), AddressBuildError<A>> {
-    let invalid = route.paths.iter().any(|path| {
-        matches!(path.end, UnwindEnd::Resume)
-            && path
-                .steps
-                .iter()
-                .any(|step| matches!(step, UnwindStep::Funclet(_)))
-    });
-    if invalid {
-        Err(AddressBuildError::ResumeAfterFunclet { route: index })
-    } else {
-        Ok(())
+/// Rejects a route that has a path with a funclet step and a resume end, or a
+/// path with a jump end and an opaque call before its first funclet.
+fn check_paths<A>(index: usize, route: &UnwindRoute<A>) -> Result<(), AddressBuildError<A>> {
+    for path in &route.paths {
+        let funclet = |step: &UnwindStep<A>| matches!(step, UnwindStep::Funclet(_));
+        match path.end {
+            UnwindEnd::Resume if path.steps.iter().any(funclet) => {
+                return Err(AddressBuildError::ResumeAfterFunclet { route: index });
+            }
+            UnwindEnd::Jump(_) if path.steps.first().is_some_and(|step| !funclet(step)) => {
+                return Err(AddressBuildError::CallBeforeJump { route: index });
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Checks the routes against the stream, marks each protected instruction,
@@ -176,7 +203,7 @@ pub(super) fn validate_routes<I: AddressInstruction>(
 ) -> Result<(), AddressBuildError<I::Address>> {
     for (index, route) in routes.iter().enumerate() {
         let positions = range_positions(&route.protected, code_end, addresses)?;
-        check_resume(index, route)?;
+        check_paths(index, route)?;
         if positions.end < leaders.len() {
             leaders[positions.end] = true;
         }
@@ -188,11 +215,7 @@ pub(super) fn validate_routes<I: AddressInstruction>(
                 UnwindStep::Funclet(address) => Some(*address),
                 UnwindStep::Call(_) => None,
             });
-            let handler = match path.end {
-                UnwindEnd::Handler(address) => Some(address),
-                UnwindEnd::Propagate | UnwindEnd::Resume => None,
-            };
-            for address in funclets.chain(handler) {
+            for address in funclets.chain(path.end.block()) {
                 let position = addresses
                     .binary_search(&address)
                     .map_err(|_| AddressBuildError::MissingHandlerEntry { address })?;
