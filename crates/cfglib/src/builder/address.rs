@@ -353,7 +353,7 @@ pub enum AddressBuildError<A> {
         /// The position of the route.
         route: usize,
     },
-    /// A path of a route has an opaque call and ends with
+    /// A path of a route starts with an opaque call and ends with
     /// [`UnwindEnd::Jump`].
     CallBeforeJump {
         /// The position of the route.
@@ -444,7 +444,7 @@ impl<A: fmt::Display> fmt::Display for AddressBuildError<A> {
             ),
             Self::CallBeforeJump { route } => write!(
                 formatter,
-                "route {route} has a path with a call and a jump end"
+                "route {route} has a path with a call before a jump"
             ),
             Self::FuncletInsideItself { address } => write!(
                 formatter,
