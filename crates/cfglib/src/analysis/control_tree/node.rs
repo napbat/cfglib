@@ -367,7 +367,9 @@ pub enum ControlNode {
     /// filter that continues execution at the faulting instruction does,
     /// jumps back to the `try`. A loop label wraps exactly the
     /// loop whose header it names. A merge node that forward transfers reach
-    /// from several arms has a [`ControlNode::Labeled`] block instead.
+    /// from several arms has a [`ControlNode::Labeled`] block instead. A label
+    /// with an empty body at the end of the tree names a block without
+    /// instructions that nothing follows: a transfer to it ends the function.
     Label {
         /// The block the label names.
         block: BlockId,

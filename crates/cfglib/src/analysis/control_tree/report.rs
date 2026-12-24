@@ -69,8 +69,9 @@ pub struct StructuringReport {
     /// its flow leads to. A target stays here when a loop keeps it only as
     /// its test (a post-tested loop's latch, a pre-tested loop's condition
     /// chain past the header), or when a block without instructions leads to
-    /// such a test, to no block, or to several. A goto to any other block is
-    /// always labeled.
+    /// such a test or to several blocks. One that leads to no block ends the
+    /// function, so its label stands at the end of the tree. A goto to any
+    /// other block is always labeled.
     pub unresolved_labels: Vec<BlockId>,
 }
 
