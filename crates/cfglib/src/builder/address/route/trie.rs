@@ -37,6 +37,9 @@ pub(super) struct Tries<A> {
     pub(super) nodes: Vec<Node<A>>,
     /// The root node of each route, in route order.
     pub(super) roots: Vec<NodeId>,
+    /// The ways that end with [`UnwindEnd::Jump`] and run a funclet: the
+    /// route, the target, and the node of the first funclet.
+    pub(super) jumps: Vec<(usize, A, NodeId)>,
     index: BTreeMap<Node<A>, NodeId>,
 }
 
@@ -47,25 +50,52 @@ impl<A: AddressSpace> Tries<A> {
         let mut tries = Self {
             nodes: Vec::new(),
             roots: Vec::with_capacity(routes.len()),
+            jumps: Vec::new(),
             index: BTreeMap::new(),
         };
-        for route in routes {
-            let paths: Vec<Remaining<'_, A>> = route
-                .paths
-                .iter()
-                .map(|path| (path.steps.as_slice(), path.end))
-                .collect();
+        for (index, route) in routes.iter().enumerate() {
+            let mut paths: Vec<Remaining<'_, A>> = Vec::with_capacity(route.paths.len());
+            for path in &route.paths {
+                let UnwindEnd::Jump(target) = path.end else {
+                    paths.push((path.steps.as_slice(), path.end));
+                    continue;
+                };
+                // After the last funclet, control arrives as a way that
+                // ends at a handler does.
+                let end = UnwindEnd::Handler(target);
+                if let Some((UnwindStep::Funclet(first), rest)) = path.steps.split_first() {
+                    let node = tries.intern(Some(*first), &[(rest, end)]);
+                    tries.jumps.push((index, target, node));
+                }
+            }
             let root = tries.intern(None, &paths);
             tries.roots.push(root);
         }
         tries
     }
 
+    /// The nodes that `root` leads to, itself included.
+    pub(super) fn reached(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut pending = Vec::from([root]);
+        let mut seen = BTreeSet::from([root]);
+        core::iter::from_fn(move || {
+            let node = pending.pop()?;
+            for &(_, child) in &self.nodes[node].edges {
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+            }
+            Some(node)
+        })
+    }
+
     /// The first route to reach each node, by node.
     pub(super) fn first_routes(&self) -> Vec<u32> {
         let mut first = vec![NO_INDEX; self.nodes.len()];
         for (route, &root) in self.roots.iter().enumerate() {
+            let jumps = self.jumps.iter().filter(|&&(jump, ..)| jump == route);
             let mut pending = Vec::from([root]);
+            pending.extend(jumps.map(|&(.., node)| node));
             while let Some(node) = pending.pop() {
                 if first[node] != NO_INDEX {
                     continue;

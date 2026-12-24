@@ -4,8 +4,12 @@ use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Built, body, build, call, funclets, main_code, route, stream};
-use crate::builder::address::{HopEnd, UnwindEnd, UnwindHop, UnwindStep};
+use super::{Built, body, build, call, funclets, main_code, route, stream, wire};
+use crate::block::BlockId;
+use crate::builder::address::tests::Inst;
+use crate::builder::address::{
+    AddressCfgOptions, HopEnd, UnwindEnd, UnwindHop, UnwindRoute, UnwindStep, build_address_cfg,
+};
 use crate::edge::EdgeKind;
 use crate::flow::Flow;
 
@@ -14,7 +18,7 @@ const NEXT: Flow<u32, i32> = Flow::Next;
 
 /// Two protected instructions that enter the funclet at 10 with different
 /// remaining paths, so the funclet has two instances.
-fn two_contexts() -> [crate::builder::address::UnwindRoute<u32>; 2] {
+fn two_contexts() -> [UnwindRoute<u32>; 2] {
     [
         route(0..1, vec![(funclets(&[10]), UnwindEnd::Handler(30))]),
         route(1..2, vec![(funclets(&[10, 20]), UnwindEnd::Propagate)]),
@@ -290,7 +294,7 @@ fn a_call_in_a_funclet_keeps_its_callee_and_is_not_copied() {
 }
 
 #[test]
-fn a_funclet_does_not_copy_the_entry_of_another_funclet() {
+fn a_funclet_that_falls_into_another_funclet_runs_a_copy_of_it() {
     // The funclet at 10 falls through into the entry of the funclet at 11,
     // which the routes name as well.
     let instructions = stream(&[
@@ -305,17 +309,158 @@ fn a_funclet_does_not_copy_the_entry_of_another_funclet() {
     ];
     let built = build(instructions, &routes);
 
-    assert_eq!(built.instances_of(10).len(), 2);
+    built.assert_exact(&routes, &[30]);
+    assert_instances_isolated(&built, 10);
     assert_eq!(
         built.instances_of(11).len(),
-        1,
-        "the funclet at 11 is no part of the region of the funclet at 10"
+        3,
+        "the code at 11 runs in the frame of each instance of 10 and in its own"
     );
-    for entry in built.instances_of(10) {
-        assert_eq!(
-            built.graph.cfg.successors(entry).collect::<Vec<_>>(),
-            [built.block_of(11)],
-            "each instance of 10 falls into the one block at 11"
-        );
+}
+
+/// The code of a funclet at 10 with a protected instruction of its own, whose
+/// handler at 13 goes back into the funclet at 12, and the funclet at 20 and
+/// the handler at 30 that come after it.
+fn a_try_in_a_funclet() -> Vec<Inst> {
+    stream(&[
+        main_code(2),
+        body(10, &[NEXT, NEXT, RET, NEXT, Flow::Jump { target: 12 }]),
+        body(20, &[RET]),
+        body(30, &[RET]),
+    ])
+}
+
+/// The way of the protected instruction in the funclet of
+/// [`a_try_in_a_funclet`].
+fn inner_route() -> UnwindRoute<u32> {
+    route(
+        10..11,
+        vec![
+            (vec![call(7)], UnwindEnd::Handler(13)),
+            (vec![call(8)], UnwindEnd::Propagate),
+        ],
+    )
+}
+
+/// Checks that the instance of the funclet at `entry` holds its own handler,
+/// and that every return of it goes to the address `next`.
+fn assert_holds_its_handler(built: &Built, entry: BlockId, next: u32) {
+    let ends: BTreeSet<_> = built.hops_of(entry).iter().map(|hop| hop.end).collect();
+    let handler = built
+        .instances_of(13)
+        .into_iter()
+        .find(|&handler| ends.contains(&HopEnd::Block(handler)))
+        .expect("the protected instruction has a way to a handler");
+    assert_eq!(
+        ends,
+        BTreeSet::from([HopEnd::Block(handler), HopEnd::Leave])
+    );
+    let after_handler = built.reach(handler);
+    let ret = built
+        .instances_of(12)
+        .into_iter()
+        .find(|block| after_handler.contains(block))
+        .expect("the handler goes back into the funclet");
+    assert!(
+        built.reach(entry).contains(&ret),
+        "the handler and the funclet share the return of the instance"
+    );
+    assert_eq!(built.first_address(built.next_block(ret)), next);
+}
+
+#[test]
+fn each_instance_of_a_funclet_holds_the_handlers_of_its_code() {
+    let routes: Vec<_> = two_contexts().into_iter().chain([inner_route()]).collect();
+    let built = build(a_try_in_a_funclet(), &routes);
+
+    for address in [10, 12, 13] {
+        assert_eq!(built.instances_of(address).len(), 2, "{address}");
     }
+    for (source, next) in [(0, 30), (1, 20)] {
+        let entry = built.next_block(built.block_of(source));
+        assert_holds_its_handler(&built, entry, next);
+    }
+}
+
+#[test]
+fn a_jump_runs_instances_of_its_funclets_with_their_handlers() {
+    let instructions = stream(&[
+        body(0, &[Flow::Jump { target: 2 }, RET, RET]),
+        a_try_in_a_funclet().split_off(3),
+    ]);
+    let routes = [
+        route(0..1, vec![(funclets(&[10]), UnwindEnd::Propagate)]),
+        inner_route(),
+        route(0..1, vec![(funclets(&[10, 20]), UnwindEnd::Jump(2))]),
+    ];
+    let mut graph = build_address_cfg(
+        instructions,
+        &[],
+        AddressCfgOptions {
+            routes: Some(&routes),
+            ..AddressCfgOptions::default()
+        },
+        wire,
+    )
+    .expect("valid");
+    let hops = graph.add_unwind_routes(&routes, wire).expect("valid");
+    let built = Built { graph, hops };
+
+    let site = built.block_of(0);
+    let jumped = built
+        .graph
+        .cfg
+        .outgoing(site)
+        .map(|edge| built.graph.cfg.edge(edge))
+        .find(|edge| edge.kind() == EdgeKind::Jump)
+        .expect("the jump keeps its edge")
+        .target();
+    let raised = built.next_block(site);
+    assert_ne!(
+        jumped, raised,
+        "an exception and the jump go on in two ways"
+    );
+    assert_holds_its_handler(&built, jumped, 20);
+    let second = built
+        .instances_of(20)
+        .into_iter()
+        .find(|&block| !built.hops_of(block).is_empty())
+        .expect("the second funclet runs");
+    assert_eq!(built.next_block(second), built.block_of(2));
+    let raised_return = built
+        .reach(raised)
+        .into_iter()
+        .find(|&block| built.first_address(block) == 12)
+        .expect("the instance returns");
+    assert_eq!(
+        built
+            .hops_of(raised_return)
+            .iter()
+            .map(|hop| hop.end)
+            .collect::<Vec<_>>(),
+        [HopEnd::Leave]
+    );
+}
+
+#[test]
+fn a_way_out_of_a_funclet_ends_in_the_function() {
+    // The instruction at 10 unwinds out of the funclet to 30, which no other
+    // way reaches and whose return is the return of the function.
+    let routes: Vec<_> = two_contexts()
+        .into_iter()
+        .map(|mut route| {
+            for path in &mut route.paths {
+                path.end = UnwindEnd::Propagate;
+            }
+            route
+        })
+        .chain([route(10..11, vec![(vec![], UnwindEnd::Outer(30))])])
+        .collect();
+    let built = build(a_try_in_a_funclet(), &routes);
+
+    assert_eq!(built.instances_of(30), [built.block_of(30)]);
+    for entry in built.instances_of(10) {
+        assert_eq!(built.next_block(entry), built.block_of(30));
+    }
+    assert_eq!(built.hops_of(built.block_of(30)), Vec::<&UnwindHop>::new());
 }
