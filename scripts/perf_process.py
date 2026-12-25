@@ -544,4 +544,3 @@ class WindowsJob:
             "peak_bytes": limits.peak_process,
             "processes": accounting.processes,
         }
-
