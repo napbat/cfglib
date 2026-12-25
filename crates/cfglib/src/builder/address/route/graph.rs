@@ -85,7 +85,8 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
         routes: &[UnwindRoute<I::Address>],
         edge_payload: impl FnMut(AddressEdgeInfo<'_, I::Address, I::CaseKey>) -> E,
     ) -> Result<Vec<UnwindHop>, AddressBuildError<I::Address>> {
-        let protected = self.protected_blocks(routes)?;
+        let code_end = self.code_end();
+        let protected = self.protected_blocks(routes, code_end)?;
         let tries = Tries::build(routes);
         let entries = self.entry_blocks(&tries)?;
         let mut sources = Sources::default();
@@ -95,7 +96,8 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
             }
         }
         for &(route, target, first) in &tries.jumps {
-            for &site in &self.instruction_blocks.addresses()[self.positions(&routes[route])?] {
+            let positions = self.positions(&routes[route], code_end)?;
+            for &site in &self.instruction_blocks.addresses()[positions] {
                 let (block, edge) = self.jump_edge(site, target)?;
                 sources.jumps.insert(edge, first);
                 sources.sites.push((block, edge));
@@ -140,11 +142,12 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     fn protected_blocks(
         &self,
         routes: &[UnwindRoute<I::Address>],
+        code_end: Option<I::Address>,
     ) -> Result<Vec<Vec<BlockId>>, AddressBuildError<I::Address>> {
         let addresses = self.instruction_blocks.addresses();
         let mut protected = Vec::with_capacity(routes.len());
         for (index, route) in routes.iter().enumerate() {
-            let positions = self.positions(route)?;
+            let positions = self.positions(route, code_end)?;
             check_paths(index, route)?;
             let mut blocks = Vec::new();
             for &address in &addresses[positions] {
@@ -181,17 +184,25 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
         Ok(entries)
     }
 
-    /// The positions of the protected instructions of `route`.
-    fn positions(
-        &self,
-        route: &UnwindRoute<I::Address>,
-    ) -> Result<Range<usize>, AddressBuildError<I::Address>> {
-        let code_end = self
-            .cfg
+    /// The greatest exclusive end address of the instructions.
+    ///
+    /// The scan reads every instruction, so a caller computes the end one time
+    /// for all its routes: a large function can have thousands of them.
+    fn code_end(&self) -> Option<I::Address> {
+        self.cfg
             .blocks()
             .flat_map(BasicBlock::instructions)
             .filter_map(I::end_address)
-            .max();
+            .max()
+    }
+
+    /// The positions of the protected instructions of `route` in the code
+    /// that ends at `code_end`.
+    fn positions(
+        &self,
+        route: &UnwindRoute<I::Address>,
+        code_end: Option<I::Address>,
+    ) -> Result<Range<usize>, AddressBuildError<I::Address>> {
         range_positions(
             &route.protected,
             code_end,
