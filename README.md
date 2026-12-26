@@ -274,7 +274,7 @@ A `FunctionView` follows these rules:
 
 An HLIL function is a pair of trees over declared variables:
 
-- Statements form trees: assignments, `if`, `while`, `do`/`while`, `loop`, `for`, `switch`, `break` and `continue` (optionally labeled), `return`, labeled groups with `goto`, `try` with handlers and a `finally` body, and a dialect `Region` that wraps a body.
+- Statements form trees: assignments, `if`, `while`, `do`/`while`, `loop`, `for`, `switch`, `break` and `continue` (optionally labeled), `return`, labeled groups with `goto`, `try` with handlers and a `finally` body, and a `Region` that wraps a body between an enter and an exit.
 - Values are typed expression trees of variable reads, dialect constants, and dialect operations.
 - The statement and expression shapes (`StmtShape`, `ExprShape`) are universal and belong to the library. A dialect supplies the operations, constants, value types, and variable metadata.
 - A variable holds differently typed values at different points, so each occurrence carries its own type.
@@ -290,7 +290,7 @@ A function follows these rules:
 - Every statement and expression has exactly one parent, and a child has a lower index than its parent.
 - A `continue` with a label targets a `Labeled` group whose body is exactly one loop, and a `break` or `goto` can target any label.
 - Control that completes must end in a `return` or iterate forever.
-- A region's operands are evaluated once, on entry, and the end of the region releases the values they had then.
+- A region means `try { enter; body } finally { exit }`. Its operation says what it is for and states no effect.
 
 The algorithms over this contract (lift from a flat function, lowering, structure recovery, verification, pseudocode, and declaration placement) belong to the consumers of the contract, not to cfglib.
 

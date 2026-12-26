@@ -20,7 +20,8 @@ use core::hash::Hash;
 pub trait Dialect: Copy + Eq + Ord + Hash + Debug + 'static {
     /// An operation applied to ordered operand expressions: calls, loads,
     /// arithmetic, and the place operations (dereference, field, element)
-    /// that an assignment can target. A [`Region`] statement carries one too.
+    /// that an assignment can target. A [`Region`] statement carries one that
+    /// says what the region is for.
     ///
     /// [`Region`]: super::StmtShape::Region
     type Op: Clone + Debug + Eq;

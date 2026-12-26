@@ -114,8 +114,9 @@ enum StmtNode<D: Dialect> {
     },
     Region {
         op: D::Op,
-        operands: Vec<ExprId>,
+        enter: Vec<StmtId>,
         body: Vec<StmtId>,
+        exit: Vec<StmtId>,
     },
 }
 
@@ -205,7 +206,17 @@ impl<D: Dialect> FunctionView<D> for ToyHlil<D> {
             StmtNode::Try {
                 body, finally_body, ..
             } => StmtShape::Try { body, finally_body },
-            StmtNode::Region { op, operands, body } => StmtShape::Region { op, operands, body },
+            StmtNode::Region {
+                op,
+                enter,
+                body,
+                exit,
+            } => StmtShape::Region {
+                op,
+                enter,
+                body,
+                exit,
+            },
         }
     }
 
@@ -484,11 +495,18 @@ impl<D: Dialect> FunctionBuilder<D> for ToyHlilBuilder<D> {
         })
     }
 
-    fn region(&mut self, op: &D::Op, operands: &[ExprId], body: &[StmtId]) -> StmtId {
+    fn region(
+        &mut self,
+        op: &D::Op,
+        enter: &[StmtId],
+        body: &[StmtId],
+        exit: &[StmtId],
+    ) -> StmtId {
         self.push_stmt(StmtNode::Region {
             op: op.clone(),
-            operands: operands.to_vec(),
+            enter: enter.to_vec(),
             body: body.to_vec(),
+            exit: exit.to_vec(),
         })
     }
 

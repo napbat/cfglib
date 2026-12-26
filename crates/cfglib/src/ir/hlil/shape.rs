@@ -79,9 +79,9 @@ pub enum HandlerKind<'a, S> {
 /// The shape of one statement.
 ///
 /// The control shapes are universal and owned by the library; the open
-/// semantic vocabulary lives in expressions, and [`Region`](Self::Region) is
-/// the escape hatch for dialect statements that wrap a body (`synchronized`,
-/// `lock`, `using`, `with`, `unsafe`).
+/// semantic vocabulary lives in expressions. A [`Region`](Self::Region) says
+/// what a source writes for a body between an enter and an exit
+/// (`synchronized`, `lock`, `using`, `with`).
 ///
 /// The arms of a switch and the handlers of a try are structured sequences, so
 /// the shape does not hold them. A view lends them through
@@ -226,17 +226,24 @@ pub enum StmtShape<'a, D: Dialect, S, E> {
         finally_body: &'a [S],
     },
 
-    /// A dialect statement that wraps a body, such as `synchronized`, `lock`,
+    /// A body between an enter and an exit, such as `synchronized`, `lock`,
     /// `using`, or `with`.
+    ///
+    /// It means `try { enter; body } finally { exit }`, and `enter; body` when
+    /// the exit is empty. The statements before it evaluate what it holds. An
+    /// algorithm that does not know the operation reads the region as that
+    /// `try`.
     Region {
-        /// The consumer-defined region operation.
+        /// What the region is for. It says how a source writes the region, and
+        /// states no effect that the statements do not state.
         op: &'a D::Op,
-        /// The operand expressions, such as the monitor or the resource. They
-        /// are evaluated once, on entry, and the end of the region releases
-        /// the values they had then, even when the body reassigns a variable
-        /// that an operand reads.
-        operands: &'a [E],
+        /// The statements that start the region. They are inside of what the
+        /// exit guards.
+        enter: &'a [S],
         /// The wrapped statements.
         body: &'a [S],
+        /// The statements executed on every completion path of the enter and
+        /// of the body. Empty for no exit.
+        exit: &'a [S],
     },
 }

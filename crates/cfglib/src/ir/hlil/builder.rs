@@ -141,8 +141,15 @@ pub trait FunctionBuilder<D: Dialect> {
         finally_body: &[Self::Stmt],
     ) -> Self::Stmt;
 
-    /// Adds a dialect statement that wraps `body`.
-    fn region(&mut self, op: &D::Op, operands: &[Self::Expr], body: &[Self::Stmt]) -> Self::Stmt;
+    /// Adds a region: `body` between the statements `enter` and `exit`. `op`
+    /// says what the region is for.
+    fn region(
+        &mut self,
+        op: &D::Op,
+        enter: &[Self::Stmt],
+        body: &[Self::Stmt],
+        exit: &[Self::Stmt],
+    ) -> Self::Stmt;
 
     /// Roots the statement forest at `body` and seals the function.
     ///
