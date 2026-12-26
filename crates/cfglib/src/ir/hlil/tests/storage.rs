@@ -495,13 +495,7 @@ impl<D: Dialect> FunctionBuilder<D> for ToyHlilBuilder<D> {
         })
     }
 
-    fn region(
-        &mut self,
-        op: &D::Op,
-        enter: &[StmtId],
-        body: &[StmtId],
-        exit: &[StmtId],
-    ) -> StmtId {
+    fn region(&mut self, op: &D::Op, enter: &[StmtId], body: &[StmtId], exit: &[StmtId]) -> StmtId {
         self.push_stmt(StmtNode::Region {
             op: op.clone(),
             enter: enter.to_vec(),

@@ -32,7 +32,10 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// The code of a funclet is everything that runs in its frame: the blocks
     /// that control reaches from the entry along edges that are not unwind
     /// edges or call edges, and the handlers of the instructions in it that a
-    /// route protects, with their code. A block of it that returns, or that
+    /// route protects, with their code. A handler that a way enters after the
+    /// funclet returned is no code of the funclet: the runtime leaves the
+    /// funclet to enter it, also when an instruction of the funclet raises. A
+    /// block of the funclet that returns, or that
     /// ends in a tail jump with no edge, is a return of the funclet. A funclet
     /// that never returns has no return: no unwind edge leaves it, and that
     /// is no error.
@@ -292,6 +295,9 @@ struct Code<A> {
     inner: BTreeSet<BlockId>,
     /// The blocks that run in the frame of each funclet, by its entry.
     funclets: BTreeMap<A, BTreeSet<BlockId>>,
+    /// The handlers that the runtime enters after each funclet returned, by
+    /// the entry of the funclet: they are outside of it.
+    after: BTreeMap<A, BTreeSet<A>>,
 }
 
 impl<A: AddressSpace> Code<A> {
@@ -305,15 +311,22 @@ impl<A: AddressSpace> Code<A> {
             function: BTreeSet::new(),
             inner: BTreeSet::new(),
             funclets: BTreeMap::new(),
+            after: BTreeMap::new(),
         };
-        let funclets: BTreeSet<A> = tries.nodes.iter().filter_map(|node| node.funclet).collect();
-        if funclets.is_empty() {
+        for (id, node) in tries.nodes.iter().enumerate() {
+            let Some(funclet) = node.funclet else {
+                continue;
+            };
+            let after = code.after.entry(funclet).or_default();
+            after.extend(tries.reached(id).flat_map(|node| tries.handlers(node)));
+        }
+        if code.after.is_empty() {
             return Ok(code);
         }
         // The funclets that the instructions of each funclet run.
         let mut runs: BTreeMap<A, BTreeSet<A>> = BTreeMap::new();
-        for &funclet in &funclets {
-            let blocks = frame(cfg, tries, entries, sources, [entries[&funclet]]);
+        for (&funclet, after) in &code.after {
+            let blocks = frame(cfg, tries, entries, sources, after, [entries[&funclet]]);
             let nested = blocks
                 .iter()
                 .filter_map(|block| sources.ways.get(block))
@@ -341,6 +354,7 @@ impl<A: AddressSpace> Code<A> {
             tries,
             entries,
             sources,
+            &BTreeSet::new(),
             core::iter::once(cfg.entry()).chain(outer),
         );
         code.inner = code
@@ -372,12 +386,14 @@ fn sites_of_function<'s, A: AddressSpace>(
 }
 
 /// The blocks that control reaches from `seeds` in one frame: along the edges
-/// that stay in the frame, and to the handlers of the protected blocks.
+/// that stay in the frame, and to the handlers of the protected blocks that are
+/// not `outside` of the frame.
 fn frame<I: AddressInstruction, E>(
     cfg: &Cfg<I, E>,
     tries: &Tries<I::Address>,
     entries: &BTreeMap<I::Address, BlockId>,
     sources: &Sources,
+    outside: &BTreeSet<I::Address>,
     seeds: impl IntoIterator<Item = BlockId>,
 ) -> BTreeSet<BlockId> {
     let mut pending: Vec<BlockId> = seeds.into_iter().collect();
@@ -394,11 +410,9 @@ fn frame<I: AddressInstruction, E>(
             .into_iter()
             .flatten()
             .flat_map(|&route| tries.reached(tries.roots[route]))
-            .flat_map(|node| &tries.nodes[node].ends)
-            .filter_map(|(_, end)| match end {
-                UnwindEnd::Handler(address) => Some(entries[address]),
-                _ => None,
-            });
+            .flat_map(|node| tries.handlers(node))
+            .filter(|address| !outside.contains(address))
+            .map(|address| entries[&address]);
         for target in normal.chain(handlers) {
             if seen.insert(target) {
                 pending.push(target);
@@ -521,6 +535,21 @@ where
             .unwrap_or(block)
     }
 
+    /// The frame in which the handler at `address` runs when the runtime enters
+    /// it from the frame `activation`: the first one outward that is not of a
+    /// funclet that the runtime leaves for the handler.
+    fn frame_of(&self, mut activation: Option<usize>, address: &I::Address) -> Option<usize> {
+        while let Some(at) = activation {
+            let Activation { outer, node, .. } = self.activations[at];
+            let funclet = self.tries.nodes[node].funclet;
+            if !funclet.is_some_and(|funclet| self.code.after[&funclet].contains(address)) {
+                break;
+            }
+            activation = outer;
+        }
+        activation
+    }
+
     /// Moves the edge `edge` of the graph to `target`.
     fn redirect(&mut self, edge: EdgeId, target: BlockId) {
         let before = self.cfg.redirect_edge_target(edge, target);
@@ -586,10 +615,13 @@ where
         }
         for (calls, end) in &node.ends {
             let (end, role) = match end {
-                UnwindEnd::Handler(address) | UnwindEnd::Jump(address) => (
-                    HopEnd::Block(self.block_in(activation, self.entries[address])),
-                    EdgeRole::Route { route },
-                ),
+                UnwindEnd::Handler(address) | UnwindEnd::Jump(address) => {
+                    let frame = self.frame_of(activation, address);
+                    (
+                        HopEnd::Block(self.block_in(frame, self.entries[address])),
+                        EdgeRole::Route { route },
+                    )
+                }
                 UnwindEnd::Outer(address) => (
                     HopEnd::Block(self.entries[address]),
                     EdgeRole::Route { route },

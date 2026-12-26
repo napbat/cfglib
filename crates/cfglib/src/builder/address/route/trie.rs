@@ -74,6 +74,17 @@ impl<A: AddressSpace> Tries<A> {
         tries
     }
 
+    /// The handlers at which the ways of `node` end.
+    pub(super) fn handlers(&self, node: NodeId) -> impl Iterator<Item = A> + '_ {
+        self.nodes[node]
+            .ends
+            .iter()
+            .filter_map(|(_, end)| match end {
+                UnwindEnd::Handler(address) => Some(*address),
+                _ => None,
+            })
+    }
+
     /// The nodes that `root` leads to, itself included.
     pub(super) fn reached(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let mut pending = Vec::from([root]);

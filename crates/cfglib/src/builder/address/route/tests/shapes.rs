@@ -464,3 +464,28 @@ fn a_way_out_of_a_funclet_ends_in_the_function() {
     }
     assert_eq!(built.hops_of(built.block_of(30)), Vec::<&UnwindHop>::new());
 }
+
+#[test]
+fn a_raise_in_a_funclet_leaves_it_for_the_handler_that_runs_after_it() {
+    // The handler at 20 protects the function and the funclet at 10.
+    let instructions = stream(&[
+        main_code(1),
+        body(10, &[Flow::Next, Flow::Return]),
+        body(20, &[Flow::Return]),
+    ]);
+    let routes = [
+        route(0..1, vec![(funclets(&[10]), UnwindEnd::Handler(20))]),
+        route(10..11, vec![(Vec::new(), UnwindEnd::Handler(20))]),
+    ];
+
+    let built = build(instructions, &routes);
+
+    let handler = built.block_of(20);
+    for address in [10, 11] {
+        assert_eq!(built.next_block(built.block_of(address)), handler);
+    }
+    assert!(
+        built.hops_of(handler).is_empty(),
+        "the return of the handler is a return of the function"
+    );
+}
