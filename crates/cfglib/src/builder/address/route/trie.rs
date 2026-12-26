@@ -28,6 +28,17 @@ pub(super) struct Node<A> {
     pub(super) edges: Vec<(Vec<u32>, NodeId)>,
     /// The ends: the calls before the end, and the end. Sorted.
     pub(super) ends: Vec<(Vec<u32>, UnwindEnd<A>)>,
+    /// The node of the ways that go on when the funclet raised: it has no
+    /// funclet of its own.
+    pub(super) abandoned: Option<NodeId>,
+}
+
+impl<A> Node<A> {
+    /// The nodes that this one leads to.
+    fn children(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let after = self.edges.iter().map(|&(_, child)| child);
+        after.chain(self.abandoned)
+    }
 }
 
 /// All nodes of all routes.
@@ -91,7 +102,7 @@ impl<A: AddressSpace> Tries<A> {
         let mut seen = BTreeSet::from([root]);
         core::iter::from_fn(move || {
             let node = pending.pop()?;
-            for &(_, child) in &self.nodes[node].edges {
+            for child in self.nodes[node].children() {
                 if seen.insert(child) {
                     pending.push(child);
                 }
@@ -112,7 +123,7 @@ impl<A: AddressSpace> Tries<A> {
                     continue;
                 }
                 first[node] = word(route);
-                pending.extend(self.nodes[node].edges.iter().map(|&(_, child)| child));
+                pending.extend(self.nodes[node].children());
             }
         }
         first
@@ -121,14 +132,19 @@ impl<A: AddressSpace> Tries<A> {
     /// Builds the node for the runtime state that has these remaining paths.
     fn intern(&mut self, funclet: Option<A>, paths: &[Remaining<'_, A>]) -> NodeId {
         let mut ends = BTreeSet::new();
+        let mut abandoned: Vec<Remaining<'_, A>> = Vec::new();
         let mut groups: BTreeMap<(Vec<u32>, A), Vec<Remaining<'_, A>>> = BTreeMap::new();
         for &(steps, end) in paths {
+            if let Some((UnwindStep::Abandoned, rest)) = steps.split_first() {
+                abandoned.push((rest, end));
+                continue;
+            }
             let next = steps
                 .iter()
                 .enumerate()
                 .find_map(|(position, step)| match step {
                     UnwindStep::Funclet(address) => Some((position, *address)),
-                    UnwindStep::Call(_) => None,
+                    UnwindStep::Call(_) | UnwindStep::Abandoned => None,
                 });
             match next {
                 None => {
@@ -145,10 +161,12 @@ impl<A: AddressSpace> Tries<A> {
             .map(|((calls, address), rest)| (calls, self.intern(Some(address), &rest)))
             .collect();
         edges.sort_unstable();
+        let abandoned = (!abandoned.is_empty()).then(|| self.intern(None, &abandoned));
         let node = Node {
             funclet,
             edges,
             ends: ends.into_iter().collect(),
+            abandoned,
         };
         if let Some(&existing) = self.index.get(&node) {
             return existing;
@@ -166,7 +184,7 @@ fn calls<A>(steps: &[UnwindStep<A>]) -> Vec<u32> {
         .iter()
         .filter_map(|step| match step {
             UnwindStep::Call(tag) => Some(*tag),
-            UnwindStep::Funclet(_) => None,
+            UnwindStep::Funclet(_) | UnwindStep::Abandoned => None,
         })
         .collect()
 }

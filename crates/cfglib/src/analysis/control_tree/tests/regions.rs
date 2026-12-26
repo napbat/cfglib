@@ -373,7 +373,7 @@ fn filter_funclet_code_is_emitted() {
         contains_block(&tree, filter_block),
         "the filter funclet's predicate code may not be dropped: {tree:?}"
     );
-    assert_eq!(report.swept_blocks, [filter_block]);
+    assert!(report.swept_blocks.is_empty(), "{report:?}");
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_branch_inside_a_filter_funclet_merges_like_reachable_code() {
 
     let tree = ControlTree::compute(&cfg);
     let report = tree.report();
-    assert_eq!(report.swept_blocks, [filter]);
+    assert!(report.swept_blocks.is_empty(), "{report:?}");
     assert!(
         report.gotos.is_empty(),
         "the funclet's branch merges at its join: {report:?}"
@@ -423,7 +423,7 @@ fn a_branch_inside_a_filter_funclet_merges_like_reachable_code() {
     let text = pseudocode(&cfg, &tree);
     assert!(
         text.contains(
-            ".bb3:\n    if (filter_test) {\n        arm_a\n    } else {\n        arm_b\n    }\n    join\n"
+            "filter (.bb3) {\n    if (filter_test) {\n        arm_a\n    } else {\n        arm_b\n    }\n    join\n} {\n    except_inst\n}\n"
         ),
         "{text}"
     );

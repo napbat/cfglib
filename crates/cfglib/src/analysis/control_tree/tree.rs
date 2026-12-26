@@ -232,7 +232,7 @@ fn node_body_count(tables: &Tables, node: ControlNode) -> usize {
         | ControlNode::Labeled { .. } => 1,
         ControlNode::IfThenElse { .. } => 2,
         ControlNode::Switch { cases, .. } => cases.len() + 1,
-        ControlNode::TryCatch { handlers, .. } => tables.handlers(handlers).len() + 2,
+        ControlNode::TryCatch { handlers, .. } => 2 * tables.handlers(handlers).len() + 2,
     }
 }
 
@@ -388,7 +388,8 @@ impl ControlTree {
     }
 }
 
-/// The child bodies of one node, in execution order.
+/// The child bodies of one node, in execution order. Each handler of a
+/// [`ControlNode::TryCatch`] has two: its predicate and its body.
 ///
 /// Returned by [`ControlTree::child_bodies`].
 #[derive(Debug, Clone)]
@@ -430,8 +431,11 @@ impl ChildBodies<'_> {
                 match index {
                     0 => try_body,
                     _ => handlers
-                        .get(index - 1)
-                        .map_or(finally_body, |handler| handler.body),
+                        .get((index - 1) / 2)
+                        .map_or(finally_body, |handler| {
+                            // The runtime evaluates the predicate first.
+                            [handler.filter, handler.body][(index - 1) % 2]
+                        }),
                 }
             }
             ControlNode::Block(_)

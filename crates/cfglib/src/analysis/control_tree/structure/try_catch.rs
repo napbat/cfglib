@@ -247,6 +247,8 @@ pub(super) struct Handlers<'cfg> {
     index: usize,
     /// The blocks the handler in flight may emit.
     bound: Bound,
+    /// The predicate of the handler in flight.
+    filter: Vec<ControlNode>,
     /// The statements of the handler in flight.
     nodes: Vec<ControlNode>,
     /// The blocks of the handler in flight's extent still to lift.
@@ -261,6 +263,8 @@ pub(super) struct Handlers<'cfg> {
 enum HandlerWait {
     /// No handler is in flight.
     Nothing,
+    /// The walk of the predicate of a filter.
+    Filter,
     /// The walk from the handler's entry.
     Entry,
     /// The walk from a block of the handler's extent.
@@ -459,6 +463,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             body_end: build.body_end,
             index: 0,
             bound: Bound::Whole,
+            filter: Vec::new(),
             nodes: Vec::new(),
             extent: Vec::new().into_iter(),
             catches: Vec::new(),
@@ -499,6 +504,10 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     ) -> Next<'cfg> {
         match core::mem::replace(&mut state.awaiting, HandlerWait::Nothing) {
             HandlerWait::Nothing => self.start_handler(state),
+            HandlerWait::Filter => {
+                state.filter = returned.into_nodes();
+                self.enter_handler(state)
+            }
             HandlerWait::Entry => {
                 state.nodes = returned.into_nodes();
                 let transfers = state
@@ -538,6 +547,40 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 all_transfer: state.all_transfer,
             }));
         };
+        if let HandlerKind::Filter { filter_block } = handler.kind
+            && !self.is_visited(filter_block)
+        {
+            let named = |block| {
+                let region = state.region;
+                region.protected_blocks.contains(&block)
+                    || region.handlers.iter().any(|handler| {
+                        let extent = handler.body.blocks();
+                        handler.entry == block
+                            || extent.is_some_and(|blocks| blocks.contains(&block))
+                    })
+            };
+            let mut predicate = BTreeSet::from([filter_block]);
+            let mut pending = alloc::vec![filter_block];
+            while let Some(block) = pending.pop() {
+                for next in flow_successors(self.cfg, block) {
+                    if !named(next) && !self.is_visited(next) && predicate.insert(next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            state.awaiting = HandlerWait::Filter;
+            return Next::Call(Frame::Region(RegionWalk::new(
+                filter_block,
+                Bound::Set(Rc::new(predicate)),
+                None,
+            )));
+        }
+        self.enter_handler(state)
+    }
+
+    /// Lift the body of the handler at `state.index` from its entry.
+    fn enter_handler(&mut self, state: &mut Handlers<'cfg>) -> Next<'cfg> {
+        let handler = &state.region.handlers[state.index];
         // A synthetic landing entry belongs to its handler even when the
         // enclosing bound does not name it. So do the extent blocks the entry
         // cannot reach: they are the handler's own dead code, and only a
@@ -581,6 +624,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         }
         let handler = &region.handlers[state.index];
         let nodes = core::mem::take(&mut state.nodes);
+        let filter = core::mem::take(&mut state.filter);
         if handler.kind == HandlerKind::Finally {
             // Multiple finally handlers concatenate in declaration order.
             state.finally_nodes.extend(nodes);
@@ -589,6 +633,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 handler: HandlerRef::new(id, state.index),
                 entry: handler.entry,
                 kind: handler.kind,
+                filter: self.tables.seal(filter),
                 body: self.tables.seal(nodes),
             });
         }

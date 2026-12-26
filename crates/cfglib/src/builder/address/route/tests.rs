@@ -279,7 +279,7 @@ pub(super) fn funclet_addresses(steps: &[UnwindStep<u32>]) -> Vec<u32> {
         .iter()
         .filter_map(|step| match step {
             UnwindStep::Funclet(address) => Some(*address),
-            UnwindStep::Call(_) => None,
+            UnwindStep::Call(_) | UnwindStep::Abandoned => None,
         })
         .collect()
 }

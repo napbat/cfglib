@@ -18,6 +18,12 @@
 //! that runs in the frame of the funclet, also the handlers of the protected
 //! instructions in it. The same operation serves a jump that runs funclets on
 //! its way ([`UnwindEnd::Jump`]).
+//!
+//! A runtime can take an exception that a funclet raises as an end of the
+//! funclet, as it does for the code of a filter. The ways that then go on belong
+//! to the activation of the funclet, so a path states them behind the funclet
+//! ([`UnwindStep::Abandoned`]), and the instructions in the funclet only say that
+//! they take them ([`UnwindEnd::Abandon`]).
 
 extern crate alloc;
 
@@ -65,6 +71,10 @@ pub enum UnwindStep<A> {
     /// a filter call. The tag is opaque: the builder keeps it, and the
     /// consumer gives it a meaning.
     Call(u32),
+    /// The funclet of the step right before raised, and the runtime left it: the
+    /// rest of the path is a way of [`UnwindEnd::Abandon`], and no way after the
+    /// return of the funclet.
+    Abandoned,
 }
 
 /// The end of an [`UnwindPath`].
@@ -94,6 +104,10 @@ pub enum UnwindEnd<A> {
     /// funclets of the ranges that it leaves. Its first step is a funclet: the
     /// edge of the jump leads there, and no hop states what runs before it.
     Jump(A),
+    /// The runtime leaves the funclet that holds the instruction, and goes on
+    /// with the ways that the path into the funclet states behind
+    /// [`UnwindStep::Abandoned`]. An instruction in no such funclet takes no way.
+    Abandon,
 }
 
 impl<A: Copy> UnwindEnd<A> {
@@ -101,7 +115,7 @@ impl<A: Copy> UnwindEnd<A> {
     const fn block(&self) -> Option<A> {
         match *self {
             Self::Handler(address) | Self::Outer(address) | Self::Jump(address) => Some(address),
-            Self::Propagate | Self::Resume => None,
+            Self::Propagate | Self::Resume | Self::Abandon => None,
         }
     }
 }
@@ -213,7 +227,7 @@ pub(super) fn validate_routes<I: AddressInstruction>(
         for path in &route.paths {
             let funclets = path.steps.iter().filter_map(|step| match step {
                 UnwindStep::Funclet(address) => Some(*address),
-                UnwindStep::Call(_) => None,
+                UnwindStep::Call(_) | UnwindStep::Abandoned => None,
             });
             for address in funclets.chain(path.end.block()) {
                 let position = addresses

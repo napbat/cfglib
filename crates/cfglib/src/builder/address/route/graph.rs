@@ -60,7 +60,10 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// edge, of kind [`EdgeKind::ExceptionContinue`], from the protected
     /// block to itself, and [`UnwindEnd::Propagate`] adds no edge. A way that
     /// ends with [`UnwindEnd::Jump`] adds no edge to the jump: the edge of the
-    /// jump keeps its kind and leads to the instance of its first funclet.
+    /// jump keeps its kind and leads to the instance of its first funclet. An
+    /// instruction with the end [`UnwindEnd::Abandon`] has, in each instance of
+    /// its funclet, the ways that the instance has behind
+    /// [`UnwindStep::Abandoned`].
     ///
     /// The result lists the hops of each source block that has a way, so the
     /// consumer can also see the ways that have no edge, and the opaque calls
@@ -626,6 +629,18 @@ where
                     HopEnd::Block(self.entries[address]),
                     EdgeRole::Route { route },
                 ),
+                UnwindEnd::Abandon => {
+                    let Some(Activation { outer, node, .. }) =
+                        activation.map(|at| &self.activations[at])
+                    else {
+                        continue;
+                    };
+                    let outer = *outer;
+                    if let Some(abandoned) = self.tries.nodes[*node].abandoned {
+                        self.ways(source, outer, abandoned, route);
+                    }
+                    continue;
+                }
                 UnwindEnd::Propagate => (HopEnd::Leave, EdgeRole::Route { route }),
                 UnwindEnd::Resume => (HopEnd::Block(source), EdgeRole::Continue { route }),
             };

@@ -149,7 +149,7 @@ fn handler_kinds_keep_their_declaration_order_and_their_text() {
     );
 
     // The filter funclet is code only its handler owns, so the entry does not
-    // reach it; it is covered all the same.
+    // reach it; it is the predicate of its arm.
     let mut covered = reachable_blocks(&flow.cfg);
     covered.insert(filter);
     let tree = structure_and_check_covering(&flow.cfg, &covered);
@@ -176,11 +176,7 @@ fn handler_kinds_keep_their_declaration_order_and_their_text() {
         refs,
         [0, 1, 2, 3].map(|index| HandlerRef::new(region, index))
     );
-    assert_eq!(
-        report.swept_blocks,
-        [filter],
-        "the funclet is swept: {report:?}"
-    );
+    assert!(report.swept_blocks.is_empty(), "{report:?}");
     assert_golden(
         "control-tree/handler-kinds.pseudo",
         &pseudocode(&flow.cfg, &tree),

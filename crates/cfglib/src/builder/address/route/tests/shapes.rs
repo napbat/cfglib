@@ -489,3 +489,42 @@ fn a_raise_in_a_funclet_leaves_it_for_the_handler_that_runs_after_it() {
         "the return of the handler is a return of the function"
     );
 }
+
+#[test]
+fn a_raise_in_a_funclet_takes_the_ways_of_its_activation() {
+    // The filter at 10 decides about the raises at 0 and at 1. When it raises, the
+    // runtime goes on as after its return, but only to the end that declines: the
+    // cleanup at 20 stands before it for the raise at 1 alone.
+    let instructions = stream(&[
+        main_code(2),
+        body(10, &[Flow::Next, Flow::Return]),
+        body(20, &[Flow::Return]),
+        body(30, &[Flow::Return]),
+        body(40, &[Flow::Return]),
+    ]);
+    let ways = |cleanups: &[u32]| {
+        let path = |abandoned: &[UnwindStep<u32>], end| {
+            let steps = [&funclets(&[10]), abandoned, &funclets(cleanups)].concat();
+            (steps, UnwindEnd::Handler(end))
+        };
+        vec![
+            path(&[], 30),
+            path(&[], 40),
+            path(&[UnwindStep::Abandoned], 40),
+        ]
+    };
+    let routes = [
+        route(0..1, ways(&[])),
+        route(1..2, ways(&[20])),
+        route(10..11, vec![(Vec::new(), UnwindEnd::Abandon)]),
+    ];
+
+    let built = build(instructions, &routes);
+
+    let raising = built.instances_of(10).into_iter();
+    let mut found: Vec<u32> = raising
+        .map(|block| built.first_address(built.next_block(block)))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, [20, 40]);
+}

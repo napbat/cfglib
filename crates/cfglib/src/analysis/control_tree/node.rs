@@ -248,7 +248,7 @@ pub enum LoopKind {
 /// [`Self::kind`] distinguishes catch, catch-all, fault, and filter arms.
 /// Finally handlers have no arm: their bodies are joined into
 /// [`ControlNode::TryCatch::finally_body`]. Consumer handler metadata (catch
-/// types, filter predicates, ordering) stays in consumer-keyed side tables
+/// types, ordering) stays in consumer-keyed side tables
 /// such as [`HandlerMetadata`](crate::HandlerMetadata), addressed by
 /// [`Self::handler`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +259,10 @@ pub struct CatchHandler {
     pub entry: BlockId,
     /// Exact catch, catch-all, fault, or filter classification.
     pub kind: HandlerKind,
+    /// The predicate of a [`HandlerKind::Filter`] arm, and empty for every other
+    /// kind. It holds the blocks that ordinary flow reaches from the filter
+    /// block; it stays empty when that code is part of another construct.
+    pub filter: ControlBody,
     /// The body of the handler.
     pub body: ControlBody,
 }

@@ -3,6 +3,8 @@ try {
 } catch {
     on_error(e)
 } filter (.bb4) {
+    is_recoverable(e)
+} {
     on_filtered(e)
 } catch (...) {
     on_any()
@@ -10,5 +12,3 @@ try {
     rollback()
 }
 return
-.bb4:
-    is_recoverable(e)

@@ -91,6 +91,8 @@ enum Print {
     Else,
     /// The `} catch {` (or `fault`, `filter`) that opens a handler's body.
     Handler(HandlerKind),
+    /// The ` {` that opens the body of a filter behind its predicate.
+    Filtered,
     /// The `} finally {` that opens a `try`'s `finally` body.
     Finally,
     /// The `case {` or `default {` that opens a switch arm.
@@ -165,6 +167,10 @@ impl<F: FnMut(&mut dyn fmt::Write, ProgramPoint) -> fmt::Result> Printer<'_, F> 
                             write!(out, " filter ({})", Label(filter_block))?;
                         }
                     }
+                    out.open()?;
+                }
+                Print::Filtered => {
+                    out.close_inline()?;
                     out.open()?;
                 }
                 Print::Finally => {
@@ -294,6 +300,10 @@ impl<F: FnMut(&mut dyn fmt::Write, ProgramPoint) -> fmt::Result> Printer<'_, F> 
                 }
                 for handler in tree.handlers(handlers).iter().rev() {
                     self.queue_body(pending, handler.body);
+                    if !handler.filter.is_empty() {
+                        pending.push(Print::Filtered);
+                        self.queue_body(pending, handler.filter);
+                    }
                     pending.push(Print::Handler(handler.kind));
                 }
                 self.queue_body(pending, try_body);
