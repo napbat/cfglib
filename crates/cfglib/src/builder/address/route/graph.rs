@@ -63,7 +63,7 @@ impl<I: AddressInstruction + Clone, E: Clone> AddressGraph<I, E> {
     /// jump keeps its kind and leads to the instance of its first funclet. An
     /// instruction with the end [`UnwindEnd::Abandon`] has, in each instance of
     /// its funclet, the ways that the instance has behind
-    /// [`UnwindStep::Abandoned`].
+    /// [`UnwindStep::Abandoned`](super::UnwindStep::Abandoned).
     ///
     /// The result lists the hops of each source block that has a way, so the
     /// consumer can also see the ways that have no edge, and the opaque calls
