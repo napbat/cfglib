@@ -316,6 +316,7 @@ impl<I, E> Structurer<'_, I, E> {
 /// A natural loop being lifted: the frame of its body, from the loop's
 /// setup until the node is built.
 pub(super) struct LoopBuild {
+    lp: LoopId,
     header: BlockId,
     /// The loop's sequential continuation.
     follow: Option<BlockId>,
@@ -325,6 +326,22 @@ pub(super) struct LoopBuild {
     shape: Option<LoopShape>,
     /// The kind of the node, known once the shape is lifted.
     kind: Option<LoopKind>,
+    /// The statements collected for the loop body (main walk plus any blocks
+    /// of this loop swept inside it before closing the loop context).
+    body: Vec<ControlNode>,
+    /// The block currently being swept inside this loop, when `awaiting` is
+    /// [`LoopWait::Sweep`].
+    sweeping: Option<BlockId>,
+    awaiting: LoopWait,
+}
+
+enum LoopWait {
+    /// Nothing is lifted yet.
+    Start,
+    /// The main body of the loop.
+    Body,
+    /// An escaped block of this loop being swept inside the loop body.
+    Sweep,
 }
 
 /// The body of a post-tested or endless loop, whose header's own
@@ -416,12 +433,29 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         // own it. The loop is then an endless loop whose exits are transfers.
         // A test block that ends an open labeled block is a merge node that
         // an enclosing construct places after itself, not this loop's test.
+        // Trailing blocks of a `While` condition chain also cannot hold a
+        // region anchor, a handler claim, or an existing goto target, and a
+        // `DoWhile` latch must belong to a properly nested loop with no prior
+        // goto targeting it.
         let held = |s: &Self, block: BlockId| allowed.contains(block) && !s.is_reserved(block);
         let shape = match classify_loop(cfg, natural, header, &self.visited) {
-            LoopShape::While { ref chain, .. } if !chain.iter().all(|&b| held(self, b)) => {
+            LoopShape::While { ref chain, .. }
+                if !chain.iter().all(|&b| held(self, b))
+                    || chain[1..].iter().any(|b| {
+                        self.goto_targets.contains(b)
+                            || self.handler_claims.contains_key(b)
+                            || self.anchors.contains_key(b)
+                    }) =>
+            {
                 LoopShape::Endless
             }
-            LoopShape::DoWhile { latch, .. } if !held(self, latch) => LoopShape::Endless,
+            LoopShape::DoWhile { latch, .. }
+                if !held(self, latch)
+                    || !natural.forest.is_nested(lp)
+                    || self.goto_targets.contains(&latch) =>
+            {
+                LoopShape::Endless
+            }
             shape => shape,
         };
         let (follow, continue_target) = match &shape {
@@ -449,18 +483,52 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         });
 
         Frame::Loop(Box::new(LoopBuild {
+            lp,
             header,
             follow,
             bound,
             shape: Some(shape),
             kind: None,
+            body: Vec::new(),
+            sweeping: None,
+            awaiting: LoopWait::Start,
         }))
     }
 
     pub(super) fn step_loop(&mut self, build: &mut LoopBuild, returned: Returned) -> Next<'cfg> {
-        let Some(shape) = build.shape.take() else {
-            return self.finish_loop(build, returned.into_nodes());
-        };
+        match core::mem::replace(&mut build.awaiting, LoopWait::Start) {
+            LoopWait::Start => self.start_loop(build),
+            LoopWait::Body => {
+                build.body = returned.into_nodes();
+                self.sweep_or_finish_loop(build)
+            }
+            LoopWait::Sweep => {
+                let pending = build
+                    .sweeping
+                    .take()
+                    .expect("a loop sweep names the block it lifted");
+                let pending_body = returned.into_nodes();
+                if !pending_body.is_empty() {
+                    // Prevent normal completion of the loop body (or of an
+                    // earlier swept block) from falling through into this
+                    // label instead of advancing to the loop's latch/header.
+                    if !build.body.last().is_some_and(|node| {
+                        matches!(node, ControlNode::Goto { .. }) || self.never_completes(*node)
+                    }) {
+                        build.body.push(ControlNode::Continue { label: None });
+                    }
+                    self.append_swept(pending, pending_body, &mut build.body);
+                }
+                self.sweep_or_finish_loop(build)
+            }
+        }
+    }
+
+    fn start_loop(&mut self, build: &mut LoopBuild) -> Next<'cfg> {
+        let shape = build
+            .shape
+            .take()
+            .expect("the loop starts with its recognized shape");
         // Lift the loop's condition and body per its recognized shape.
         let header = build.header;
         let bound = build.bound.clone();
@@ -480,8 +548,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 if body_start == header {
                     // The conditional's in-loop arm re-enters the chain: the
                     // loop is its own condition.
-                    return self.finish_loop(build, Vec::new());
+                    return self.sweep_or_finish_loop(build);
                 }
+                build.awaiting = LoopWait::Body;
                 Next::Call(Frame::Region(RegionWalk::new(body_start, bound, None)))
             }
             LoopShape::SelfLoop {
@@ -491,7 +560,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                     latch: self.whole_span(header),
                     continue_on_true,
                 });
-                self.finish_loop(build, Vec::new())
+                self.sweep_or_finish_loop(build)
             }
             LoopShape::DoWhile {
                 latch,
@@ -506,16 +575,35 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                     latch: self.whole_span(latch),
                     continue_on_true,
                 });
+                build.awaiting = LoopWait::Body;
                 Next::Call(Self::header_body(header, &build.bound, Some(latch)))
             }
             LoopShape::Endless => {
                 build.kind = Some(LoopKind::Endless);
+                build.awaiting = LoopWait::Body;
                 Next::Call(Self::header_body(header, &build.bound, None))
             }
         }
     }
 
-    fn finish_loop(&mut self, build: &mut LoopBuild, mut body: Vec<ControlNode>) -> Next<'cfg> {
+    /// Sweep any unvisited block belonging to this loop inside the loop body
+    /// before popping its `LoopContext`, so transfers to the loop's latch or
+    /// exit stay structured `continue`/`break` instead of top-level gotos.
+    fn sweep_or_finish_loop(&mut self, build: &mut LoopBuild) -> Next<'cfg> {
+        if let Some(target) = self.next_loop_sweep(build.lp, &build.bound) {
+            build.sweeping = Some(target);
+            build.awaiting = LoopWait::Sweep;
+            return Next::Call(Frame::Region(RegionWalk::new(
+                target,
+                build.bound.clone(),
+                None,
+            )));
+        }
+        self.finish_loop(build)
+    }
+
+    fn finish_loop(&mut self, build: &mut LoopBuild) -> Next<'cfg> {
+        let mut body = core::mem::take(&mut build.body);
         // A trailing plain `continue` at the structural end of the body is
         // the loop's own back edge — implicit in the representation.
         if matches!(body.last(), Some(ControlNode::Continue { label: None })) {
@@ -524,12 +612,18 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
 
         let context = self.pop_loop_context();
         let header = build.header;
+        let kind = build
+            .kind
+            .take()
+            .expect("the shape is lifted before the loop finishes");
+        if let LoopKind::DoWhile { latch, .. } = kind
+            && latch.block() != header
+        {
+            self.do_while_latches.insert(latch.block());
+        }
         let node = ControlNode::Loop {
             header,
-            kind: build
-                .kind
-                .take()
-                .expect("the shape is lifted before the loop finishes"),
+            kind,
             body: self.tables.seal(body),
         };
         let node = if context.labeled {
@@ -649,5 +743,69 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             header_body.bound.clone(),
             header_body.stop,
         )))
+    }
+
+    /// Record an unvisited block targeted by a goto or secondary jump for the
+    /// completeness sweep, indexing loop members for in-loop sweeping.
+    pub(super) fn record_unemitted(&mut self, target: BlockId) {
+        if self.is_visited(target) {
+            return;
+        }
+        self.unemitted_targets.insert(target);
+        if !core::mem::replace(&mut self.seen_unemitted[target.index()], true)
+            && let Some(inner) = self.forest.innermost(target)
+            && let Some((pos, _)) = self.forest.preorder_interval(inner)
+        {
+            self.unemitted_in_loops
+                .insert((pos, self.rank[target.index()], target));
+        }
+    }
+
+    /// Open a deferral bucket for a newly entered `Bound::Set` frame.
+    pub(super) fn push_set_bound(&mut self) {
+        self.set_bound_deferred.push(Vec::new());
+    }
+
+    /// Close the innermost `Bound::Set` deferral bucket, restoring any still-
+    /// unvisited entries so an enclosing loop outside the set can sweep them.
+    pub(super) fn pop_set_bound(&mut self) {
+        if let Some(deferred) = self.set_bound_deferred.pop() {
+            for entry in deferred {
+                if !self.is_visited(entry.2) {
+                    self.unemitted_in_loops.insert(entry);
+                }
+            }
+        }
+    }
+
+    /// Pop the next unvisited target belonging to `lp` (lowest reverse-
+    /// postorder rank first within each subtree position) that `bound` admits
+    /// and no enclosing labeled block reserves.
+    ///
+    /// Targets excluded by an enclosing `Bound::Set` are deferred until that
+    /// `Bound::Set` exits so nested loops inside the same set never re-scan
+    /// them.
+    pub(super) fn next_loop_sweep(&mut self, lp: LoopId, bound: &Bound) -> Option<BlockId> {
+        if self.unemitted_in_loops.is_empty() {
+            return None;
+        }
+        let (lo, hi) = self.forest.preorder_interval(lp)?;
+        let low = (lo, 0, BlockId::from_index(0));
+        let high = (hi, usize::MAX, BlockId::from_index(u32::MAX as usize));
+        while let Some(&entry) = self.unemitted_in_loops.range(low..=high).next() {
+            self.unemitted_in_loops.remove(&entry);
+            let target = entry.2;
+            if self.is_visited(target) || self.is_reserved(target) {
+                continue;
+            }
+            if !bound.contains(target) {
+                if let Some(bucket) = self.set_bound_deferred.last_mut() {
+                    bucket.push(entry);
+                }
+                continue;
+            }
+            return Some(target);
+        }
+        None
     }
 }

@@ -372,6 +372,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         match core::mem::replace(&mut build.awaiting, TryWait::Nothing) {
             TryWait::Nothing => {
                 self.open_try_bodies += 1;
+                self.push_set_bound();
                 self.start_try_body(build)
             }
             TryWait::Inner | TryWait::Anchor => {
@@ -453,6 +454,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             }
         }
         self.open_try_bodies -= 1;
+        self.pop_set_bound();
         build.awaiting = TryWait::Handlers;
         Next::Call(Frame::Handlers(Box::new(Handlers {
             id: build.id,
@@ -505,6 +507,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         match core::mem::replace(&mut state.awaiting, HandlerWait::Nothing) {
             HandlerWait::Nothing => self.start_handler(state),
             HandlerWait::Filter => {
+                self.pop_set_bound();
                 state.filter = returned.into_nodes();
                 self.enter_handler(state)
             }
@@ -569,6 +572,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 }
             }
             state.awaiting = HandlerWait::Filter;
+            self.push_set_bound();
             return Next::Call(Frame::Region(RegionWalk::new(
                 filter_block,
                 Bound::Set(Rc::new(predicate)),
@@ -596,6 +600,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         );
         state.bound = Bound::Set(Rc::new(bound));
         state.awaiting = HandlerWait::Entry;
+        self.push_set_bound();
         Next::Call(Frame::Region(RegionWalk::new(
             handler.entry,
             state.bound.clone(),
@@ -622,6 +627,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 state.handler_end(),
             )));
         }
+        self.pop_set_bound();
         let handler = &region.handlers[state.index];
         let nodes = core::mem::take(&mut state.nodes);
         let filter = core::mem::take(&mut state.filter);

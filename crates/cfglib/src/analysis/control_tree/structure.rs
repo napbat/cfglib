@@ -28,6 +28,7 @@ use extent::ExtentWalk;
 mod bound;
 mod branches;
 mod completion;
+mod demote;
 mod exits;
 mod extent;
 mod frames;
@@ -132,6 +133,10 @@ struct Structurer<'cfg, I, E> {
     /// Blocks targeted by an emitted [`ControlNode::Goto`]; the label
     /// post-pass wraps their eventual emission in the matching label.
     goto_targets: BTreeSet<BlockId>,
+    /// Latch blocks of emitted non-self-loop `DoWhile` loops (`latch != header`),
+    /// which have no statement anchor unless demoted to `Endless` when a `Goto`
+    /// targets them.
+    do_while_latches: BTreeSet<BlockId>,
     /// Blocks whose label was already emitted (swept sequences, labeled
     /// loops), so the post-pass does not label them twice.
     labeled_blocks: BTreeSet<BlockId>,
@@ -155,6 +160,18 @@ struct Structurer<'cfg, I, E> {
     /// which the sweep emits, lowest block first. A target the walk emits
     /// later is skipped there: an emitted block stays emitted.
     unemitted_targets: BTreeSet<BlockId>,
+    /// Unvisited targets that belong to a properly nested loop, keyed by
+    /// `(innermost loop preorder position, reverse-postorder rank, block)`, so
+    /// a closing loop can sweep its own escaped body blocks in `O(log V)`
+    /// before popping its loop context.
+    unemitted_in_loops: BTreeSet<(u32, usize, BlockId)>,
+    /// Whether each block has already been indexed in `unemitted_in_loops`,
+    /// avoiding repeated insertions when many gotos name one block.
+    seen_unemitted: Vec<bool>,
+    /// Entries popped from `unemitted_in_loops` because an enclosing
+    /// `Bound::Set` excluded them, one bucket per active `Bound::Set` frame.
+    /// Re-inserted when that frame exits so inner loops never re-scan them.
+    set_bound_deferred: Vec<Vec<(u32, usize, BlockId)>>,
     /// How many walks ended at a block of several sequential successors and
     /// no branch: a walk that ends there goes on where the construct around
     /// it does, since which successor a run takes is the dialect's to know.
@@ -563,6 +580,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             visited: alloc::vec![false; cfg.block_bound()],
             emptied,
             goto_targets: BTreeSet::new(),
+            do_while_latches: BTreeSet::new(),
             labeled_blocks: BTreeSet::new(),
             loop_stack: Vec::new(),
             loop_targets: BTreeMap::new(),
@@ -572,6 +590,9 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             unclaimed: Rc::new(claims.unclaimed),
             handler_claims: claims.handlers,
             unemitted_targets: BTreeSet::new(),
+            unemitted_in_loops: BTreeSet::new(),
+            seen_unemitted: alloc::vec![false; cfg.block_bound()],
+            set_bound_deferred: Vec::new(),
             silent_ends: 0,
             open_try_bodies: 0,
             rejoins: rejoin::Rejoins::default(),
@@ -587,6 +608,10 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         self.anchors = try_catch::region_anchors(cfg, &order);
         self.placed = self.merges_by_placer();
         let mut body = self.lift_region(cfg.entry(), Bound::Whole, None);
+        debug_assert!(
+            self.set_bound_deferred.is_empty(),
+            "every Bound::Set frame popped its deferred bucket"
+        );
 
         // Completeness sweep: emit every block the structured walk refused or
         // never reached, each under its label so the boundary `Goto`s and
@@ -622,14 +647,16 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         let ends = self.settle_goto_targets();
         let root_body = self.label_ends(root_body, ends);
 
-        // Exact labeling: wrap the emission of every goto target that has no
-        // label yet; whatever cannot be anchored is a dangling goto worth
-        // reporting.
+        // Exact labeling: demote any `DoWhile` loop whose latch is targeted by
+        // a goto so its test becomes a labelable `IfThenElse`, then wrap the
+        // emission of every goto target that has no label yet; whatever cannot
+        // be anchored is a dangling goto worth reporting.
         let mut pending_labels: BTreeSet<BlockId> = self
             .goto_targets
             .difference(&self.labeled_blocks)
             .copied()
             .collect();
+        self.demote_targeted_do_whiles(root_body, &pending_labels);
         self.apply_labels(root_body, &mut pending_labels);
         self.report.unresolved_labels.extend(pending_labels);
         for (id, region) in cfg.regions() {
@@ -654,6 +681,17 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     /// its label at the end of `body`.
     fn sweep(&mut self, pending: BlockId, body: &mut Vec<ControlNode>) {
         let pending_body = self.lift_region(pending, Bound::Whole, None);
+        self.append_swept(pending, pending_body, body);
+    }
+
+    /// Record and append a non-empty swept block's lifted statements to `body`,
+    /// wrapping them in a `Label` unless `pending` is already labeled.
+    pub(super) fn append_swept(
+        &mut self,
+        pending: BlockId,
+        pending_body: Vec<ControlNode>,
+        body: &mut Vec<ControlNode>,
+    ) {
         if pending_body.is_empty() {
             return;
         }

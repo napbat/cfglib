@@ -77,7 +77,7 @@ impl<I, E> Structurer<'_, I, E> {
         for target in pending {
             let mut current = target;
             for _ in 0..self.cfg.block_bound() {
-                if anchored.contains(&current) {
+                if anchored.contains(&current) || self.do_while_latches.contains(&current) {
                     settled.insert(target, current);
                     break;
                 }

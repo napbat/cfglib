@@ -296,8 +296,62 @@ fn a_hundred_thousand_handlers_of_one_region_are_ordered_in_linear_time() {
     assert_eq!(report.unstructured_regions, []);
 }
 
+/// `count` nested `DoWhile` loops whose bodies sit inside one enclosing `try`
+/// while an inner branch jumps to a block outside the `try` (yet inside the
+/// outermost loop): tests that `set_bound_deferred` prevents inner loops from
+/// re-scanning targets excluded by an enclosing `Bound::Set`.
+fn nested_do_whiles_inside_one_try(count: usize) -> Cfg<DfInst> {
+    let mut cfg = Cfg::new();
+    let entry = cfg.entry();
+    cfg.block_mut(entry).push(df_ff("start"));
+    let headers: Vec<BlockId> = (0..count).map(|_| new_block(&mut cfg)).collect();
+    let latches: Vec<BlockId> = (0..count).map(|_| new_block(&mut cfg)).collect();
+    let escaped = new_block(&mut cfg);
+    let out = new_block(&mut cfg);
+    let pad = new_block(&mut cfg);
+
+    cfg.add_edge(entry, headers[0], EdgeKind::Fallthrough);
+    for index in 0..count {
+        if let Some(&inner) = headers.get(index + 1) {
+            cfg.add_edge(headers[index], inner, EdgeKind::Fallthrough);
+        } else {
+            cfg.add_edge(headers[index], escaped, EdgeKind::ConditionalTrue);
+            cfg.add_edge(headers[index], latches[index], EdgeKind::ConditionalFalse);
+        }
+        let leave = if index == 0 { out } else { latches[index - 1] };
+        cfg.add_edge(latches[index], headers[index], EdgeKind::ConditionalTrue);
+        cfg.add_edge(latches[index], leave, EdgeKind::ConditionalFalse);
+    }
+    cfg.add_edge(escaped, latches[0], EdgeKind::Jump);
+
+    let mut protected = alloc::collections::BTreeSet::new();
+    for index in 1..count {
+        protected.insert(headers[index]);
+        protected.insert(latches[index]);
+    }
+    cfg.add_edge(headers[1], pad, EdgeKind::ExceptionUnwind);
+    cfg.add_edge(pad, out, EdgeKind::Jump);
+    cfg.add_region(Region {
+        protected_blocks: protected,
+        handlers: alloc::vec![Handler {
+            entry: pad,
+            body: HandlerBody::known([pad]),
+            kind: HandlerKind::Catch,
+        }],
+        parent: None,
+    })
+    .unwrap();
+    cfg
+}
+
 #[test]
 fn a_hundred_thousand_nested_endless_loops_each_in_a_try_are_followed_in_linear_time() {
     let report = structure_and_cover(endless_loops_each_in_a_try);
+    assert_eq!(report.unstructured_regions, []);
+}
+
+#[test]
+fn a_hundred_thousand_nested_do_whiles_inside_one_try_stay_linear_and_label_cleanly() {
+    let report = structure_and_cover(nested_do_whiles_inside_one_try);
     assert_eq!(report.unstructured_regions, []);
 }

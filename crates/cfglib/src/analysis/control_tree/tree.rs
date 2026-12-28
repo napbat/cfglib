@@ -83,6 +83,10 @@ impl Tables {
         &self.nodes[id.index()]
     }
 
+    pub(super) fn node_mut(&mut self, id: ControlNodeId) -> &mut ControlNode {
+        &mut self.nodes[id.index()]
+    }
+
     /// Every node allocated so far.
     pub(super) fn nodes(&self) -> &[ControlNode] {
         &self.nodes
@@ -145,6 +149,48 @@ impl Tables {
         }
         let old_nodes = core::mem::take(&mut self.nodes);
         self.nodes = order.iter().map(|&(_, _, old)| old_nodes[old]).collect();
+        for child in &mut self.bodies.items {
+            *child = ControlNodeId::from_index(renumbered[child.index()]);
+        }
+    }
+
+    /// Restore children-before-parents order after inserting newly allocated
+    /// child nodes immediately before existing parent nodes.
+    ///
+    /// Every node from `first_new` on belongs to `inserted_before[parent]` for
+    /// one `parent < first_new`, ordered with children before parents within
+    /// each list. Splicing each list right before `parent` preserves the
+    /// relative order of all existing nodes and keeps every child below its
+    /// parent in linear time.
+    pub(super) fn settle_inserted(
+        &mut self,
+        first_new: usize,
+        inserted_before: &BTreeMap<usize, Vec<ControlNodeId>>,
+    ) {
+        if first_new == self.nodes.len() {
+            return;
+        }
+        let old_nodes = core::mem::take(&mut self.nodes);
+        let total = old_nodes.len();
+        let mut new_nodes = Vec::with_capacity(total);
+        let mut renumbered = alloc::vec![0; total];
+        for old in 0..first_new {
+            if let Some(added) = inserted_before.get(&old) {
+                for &id in added {
+                    let idx = id.index();
+                    renumbered[idx] = new_nodes.len();
+                    new_nodes.push(old_nodes[idx]);
+                }
+            }
+            renumbered[old] = new_nodes.len();
+            new_nodes.push(old_nodes[old]);
+        }
+        debug_assert_eq!(
+            new_nodes.len(),
+            total,
+            "every allocated node is placed exactly once"
+        );
+        self.nodes = new_nodes;
         for child in &mut self.bodies.items {
             *child = ControlNodeId::from_index(renumbered[child.index()]);
         }

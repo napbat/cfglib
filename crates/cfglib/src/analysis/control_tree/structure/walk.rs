@@ -36,8 +36,11 @@ pub(super) struct RegionWalk {
 /// What the walk waits for while a nested frame runs.
 enum Awaiting {
     Nothing,
-    /// Out-of-bound code lifted inline, which ends the walk.
-    Inline,
+    /// Out-of-bound code lifted inline, which ends the walk. `pushed_set`
+    /// records whether the inline entered a `Bound::Set` deferral bucket.
+    Inline {
+        pushed_set: bool,
+    },
     /// The construct that the entered block opened.
     Construct,
 }
@@ -75,7 +78,10 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
     pub(super) fn step_region(&mut self, walk: &mut RegionWalk, returned: Returned) -> Next<'cfg> {
         match core::mem::replace(&mut walk.awaiting, Awaiting::Nothing) {
             Awaiting::Nothing => {}
-            Awaiting::Inline => {
+            Awaiting::Inline { pushed_set } => {
+                if pushed_set {
+                    self.pop_set_bound();
+                }
                 walk.result.extend(returned.into_nodes());
                 return Next::Return(Returned::Nodes(core::mem::take(&mut walk.result)));
             }
@@ -116,21 +122,31 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
                 // claims it — inlines here instead of degrading to a goto
                 // (javac hoists `break label` bodies out of line like this).
                 // A back edge into it is the continue of a loop it heads,
-                // which the inlined walk structures. The inlined walk stays
-                // within unclaimed code, so it never pulls another region's
-                // blocks into this construct. Inside a `try` body it never
-                // inlines: no region protects that code, so the `try` must
-                // not hold it. Anything else is recorded, never dropped: the
-                // jump is explicit and the completeness sweep emits the
-                // target under the matching label. A block without code is
-                // left for the walk that owns it, and flow goes on where it
-                // leads.
+                // which the inlined walk structures. When escaping a `Bound::Set`
+                // (such as a handler arm), the inlined walk stays within
+                // unclaimed code so it never pulls another region's blocks
+                // into that construct. When escaping only a loop bound
+                // (`root_set().is_none()`), no exception boundary encloses the
+                // walk, so it runs under `Bound::Whole` — keeping downstream
+                // loops that contain `try` regions intact instead of splitting
+                // their protected blocks out to the top-level sweep. Inside a
+                // `try` body it never inlines: no region protects that code,
+                // so the `try` must not hold it. Anything else is recorded,
+                // never dropped: the jump is explicit and the completeness
+                // sweep emits the target under the matching label. A block
+                // without code is left for the walk that owns it, and flow
+                // goes on where it leads.
                 if self.open_try_bodies == 0
                     && self.sole_forward_entry(block)
                     && !self.is_claimed(block)
                 {
-                    walk.awaiting = Awaiting::Inline;
-                    let bound = Bound::Set(Rc::clone(&self.unclaimed));
+                    let (bound, pushed_set) = if walk.allowed.root_set().is_none() {
+                        (Bound::Whole, false)
+                    } else {
+                        self.push_set_bound();
+                        (Bound::Set(Rc::clone(&self.unclaimed)), true)
+                    };
+                    walk.awaiting = Awaiting::Inline { pushed_set };
                     return Next::Call(Frame::Region(RegionWalk::new(block, bound, walk.stop)));
                 }
                 if let Some(next) = self.pass_through(block, &mut passed) {
@@ -326,9 +342,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
             .map(|edge| edge.target());
         let target = targets.next()?;
         for later in targets {
-            if !self.is_visited(later) {
-                self.unemitted_targets.insert(later);
-            }
+            self.record_unemitted(later);
         }
         if Some(target) == stop {
             // The jump lands exactly on the enclosing construct's
@@ -438,9 +452,7 @@ impl<'cfg, I, E> Structurer<'cfg, I, E> {
         reason: GotoReason,
     ) {
         self.goto_targets.insert(target);
-        if !self.is_visited(target) {
-            self.unemitted_targets.insert(target);
-        }
+        self.record_unemitted(target);
         self.report.gotos.push(GotoDiagnostic { target, reason });
         result.push(ControlNode::Goto { target });
     }
