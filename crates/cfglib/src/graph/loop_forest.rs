@@ -316,6 +316,13 @@ impl<N: DenseId> LoopForest<N> {
         self.record(lp).is_nested()
     }
 
+    /// The Euler-tour preorder interval `(first, last)` of `lp`'s subtree among
+    /// the properly nested loops, or `None` when `lp` is not nested.
+    pub(crate) fn preorder_interval(&self, lp: LoopId) -> Option<(u32, u32)> {
+        let record = self.record(lp);
+        record.is_nested().then_some((record.first, record.last))
+    }
+
     /// The header of `lp`.
     ///
     /// # Panics

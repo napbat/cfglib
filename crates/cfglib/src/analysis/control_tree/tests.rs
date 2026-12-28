@@ -27,6 +27,7 @@ mod dead_code;
 mod dead_handlers;
 mod dead_loops;
 mod diverging_arms;
+mod dowhile_labels;
 mod exhaustive;
 mod exit_free;
 mod invariants;

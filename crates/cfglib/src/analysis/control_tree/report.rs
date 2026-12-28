@@ -66,12 +66,13 @@ pub struct StructuringReport {
     /// A label attaches to the node that emits its block: a leaf, a branch or
     /// dispatch, a loop header, or the entry of a `try`. A block with no
     /// instructions has no such node, so a goto to it names the block that
-    /// its flow leads to. A target stays here when a loop keeps it only as
-    /// its test (a post-tested loop's latch, a pre-tested loop's condition
-    /// chain past the header), or when a block without instructions leads to
-    /// such a test or to several blocks. One that leads to no block ends the
-    /// function, so its label stands at the end of the tree. A goto to any
-    /// other block is always labeled.
+    /// its flow leads to. A post-tested loop whose latch a goto targets is
+    /// demoted to an endless loop with an explicit branch, so its latch is
+    /// labeled. A target stays here when a pre-tested loop keeps it only in
+    /// its condition chain past the header, or when a block without
+    /// instructions leads to such a test or to several blocks. One that leads
+    /// to no block ends the function, so its label stands at the end of the
+    /// tree. A goto to any other block is always labeled.
     pub unresolved_labels: Vec<BlockId>,
 }
 
